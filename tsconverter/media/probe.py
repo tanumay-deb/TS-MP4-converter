@@ -14,6 +14,8 @@ from typing import Optional
 from .ffmpeg import CREATE_NO_WINDOW, FFMPEG_PATH, FFPROBE_PATH
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)")
+# "Stream #0:1[0x101](jpn): Audio: aac (LC), ..." -> index, language, codec
+_AUDIO_STREAM_RE = re.compile(r"Stream #\d+:(\d+)(?:\[\w+\])?(?:\(([^)]+)\))?: Audio: (\w+)")
 
 
 @dataclass
@@ -140,14 +142,21 @@ def _probe_ffmpeg(src, skip_bytes: int) -> MediaInfo:
 def audio_tracks(src) -> list:
     """The file's audio streams in order, as [{"lang", "codec", "channels", "title"}];
     [] when there are none or the file can't be read. Track n is ffmpeg's "0:a:n"."""
-    if not FFPROBE_PATH:
-        return []
     skip = detect_ts_offset(src) if str(src).lower().endswith(".ts") else 0
-    cmd = [FFPROBE_PATH, "-v", "quiet", "-print_format", "json", "-show_streams",
-           "-select_streams", "a", *_skip_opts(skip), str(src)]
+    if FFPROBE_PATH:
+        cmd = [FFPROBE_PATH, "-v", "quiet", "-print_format", "json", "-show_streams",
+               "-select_streams", "a", *_skip_opts(skip), str(src)]
+    else:       # no ffprobe (pip installs): ffmpeg's summary has language and codec
+        cmd = [FFMPEG_PATH, "-hide_banner", *_skip_opts(skip), "-i", str(src)]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", creationflags=CREATE_NO_WINDOW, timeout=30)
+        if not FFPROBE_PATH:
+            # Streams are listed per program (one may be listed twice): by index, once each.
+            found = {int(i): (lang, codec)
+                     for i, lang, codec in _AUDIO_STREAM_RE.findall(proc.stderr or "")}
+            return [{"lang": lang, "codec": codec, "channels": 0, "title": ""}
+                    for _, (lang, codec) in sorted(found.items())]
         streams = json.loads(proc.stdout or "{}").get("streams", [])
     except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
         return []

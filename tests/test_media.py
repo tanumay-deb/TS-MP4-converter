@@ -61,6 +61,22 @@ def test_probe_falls_back_to_ffmpeg_when_no_ffprobe(monkeypatch):
     assert info.has_video and info.has_audio
 
 
+def test_audio_tracks_without_ffprobe_read_ffmpegs_summary(monkeypatch):
+    # Without ffprobe the "Audio tracks" dialog said every file had none.
+    monkeypatch.setattr(probe_mod, "FFPROBE_PATH", None)
+    stderr = ("  Program 1\n"
+              "  Stream #0:0[0x100]: Video: h264 (High)\n"
+              "  Stream #0:2[0x102](deu): Audio: ac3, 48000 Hz, 5.1(side)\n"
+              "  Program 2\n"
+              "  Stream #0:1[0x101](fra): Audio: aac (LC), 44100 Hz, stereo\n"
+              "  Stream #0:2[0x102](deu): Audio: ac3, 48000 Hz, 5.1(side)\n"
+              "  Stream #0:3: Audio: mp2, 48000 Hz, stereo\n")
+    monkeypatch.setattr(probe_mod.subprocess, "run", _fake_run("", stderr, returncode=1))
+    # In stream-index order ("0:a:n"), each stream once, a missing language left blank.
+    assert [(t["lang"], t["codec"]) for t in probe_mod.audio_tracks("x.mkv")] == \
+        [("fra", "aac"), ("deu", "ac3"), ("", "mp2")]
+
+
 def test_hwaccel_lists_only_encoders_that_run(monkeypatch):
     hwaccel._WORKING_CACHE = None
     monkeypatch.setattr(hwaccel.platform, "system", lambda: "Windows")
