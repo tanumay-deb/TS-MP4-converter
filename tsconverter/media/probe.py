@@ -137,6 +137,25 @@ def _probe_ffmpeg(src, skip_bytes: int) -> MediaInfo:
     return info
 
 
+def audio_tracks(src) -> list:
+    """The file's audio streams in order, as [{"lang", "codec", "channels", "title"}];
+    [] when there are none or the file can't be read. Track n is ffmpeg's "0:a:n"."""
+    if not FFPROBE_PATH:
+        return []
+    skip = detect_ts_offset(src) if str(src).lower().endswith(".ts") else 0
+    cmd = [FFPROBE_PATH, "-v", "quiet", "-print_format", "json", "-show_streams",
+           "-select_streams", "a", *_skip_opts(skip), str(src)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", creationflags=CREATE_NO_WINDOW, timeout=30)
+        streams = json.loads(proc.stdout or "{}").get("streams", [])
+    except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+        return []
+    return [{"lang": (s.get("tags") or {}).get("language", ""),
+             "codec": s.get("codec_name", ""), "channels": s.get("channels", 0),
+             "title": (s.get("tags") or {}).get("title", "")} for s in streams]
+
+
 def probe(src, skip_bytes: int = 0) -> MediaInfo:
     """Return a MediaInfo for `src`. Prefers ffprobe-JSON, falls back to ffmpeg.
 

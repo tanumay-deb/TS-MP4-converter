@@ -118,8 +118,10 @@ class _AudioHandler(FormatHandler):
     _aargs: List[str] = []
     _faststart = False
 
+    # One audio track ("0:a:0"): MP3, WAV and FLAC hold just one, and mapping every track
+    # failed ("Could not write header") on any recording with two.
     def remux_out_args(self, src, aac_only: bool = True) -> List[str]:
-        args = ["-vn", "-map", "0:a?", "-c:a", "copy"]
+        args = ["-vn", "-map", "0:a:0?", "-c:a", "copy"]
         if aac_only:               # only M4A remuxes, and "M4A / AAC" must hold AAC
             args += _AAC_ONLY
         if self._faststart:
@@ -127,7 +129,7 @@ class _AudioHandler(FormatHandler):
         return args
 
     def reencode_out_args(self, prefer_hw: bool) -> Tuple[List[str], str]:
-        args = ["-vn", "-map", "0:a?", "-c:a", self._acodec, *self._aargs]
+        args = ["-vn", "-map", "0:a:0?", "-c:a", self._acodec, *self._aargs]
         if self._faststart:
             args += ["-movflags", "+faststart"]
         return args, self._acodec

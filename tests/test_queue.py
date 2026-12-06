@@ -1,6 +1,7 @@
 """QueueController runs jobs, maps results onto Jobs, and reports counts —
 without any UI or real ffmpeg."""
 import threading
+import time
 from pathlib import Path
 
 from tsconverter.models import ConversionResult, JobStatus, Job, ProgressEvent
@@ -155,6 +156,78 @@ def test_disk_full_alone_is_not_retried():
 
     finished = _run_queue(Conv(), [Job(src=Path("big.ts"), out_dir=Path("o"))], concurrency=2)
     assert Conv.calls == 1 and finished["fail"] == 1
+
+
+def test_removing_files_mid_batch_stops_or_skips_them_even_when_paused():
+    # Remove used to do nothing during a batch, paused or not.
+    a_running = threading.Event()
+
+    class Conv:
+        calls = []
+
+        def convert(self, request, on_progress, cancel_event, pause_event=None):
+            name = request.src.name
+            Conv.calls.append(name)
+            if name == "a.ts":                    # long conversion: runs until stopped
+                a_running.set()
+                while not cancel_event.is_set():
+                    time.sleep(0.02)
+                return ConversionResult(status=JobStatus.CANCELLED)
+            return ConversionResult(status=JobStatus.DONE)
+
+        def end_batch(self, out_paths):
+            pass
+
+    finished, done_evt = {}, threading.Event()
+    qc = QueueController(
+        Conv(), refresh=lambda j: None, record=lambda j, r: None, set_overall=lambda p: None,
+        finished=lambda d, f, c, t: (finished.update(done=d, fail=f, cancel=c, total=t),
+                                     done_evt.set()),
+        concurrency=lambda: 1, should_delete_source=lambda: False,
+    )
+    jobs = [Job(src=Path(n), out_dir=Path("o")) for n in ("a.ts", "b.ts", "c.ts")]
+    qc.start(jobs)
+    assert a_running.wait(5)
+    qc.toggle_pause()
+    qc.remove(jobs[:2])                     # a is converting, b hasn't started
+    time.sleep(0.5)
+    assert Conv.calls == ["a.ts"]           # still paused: c waits, b is never started
+    qc.toggle_pause()
+    assert done_evt.wait(5)
+    assert Conv.calls == ["a.ts", "c.ts"]
+    assert finished == {"done": 1, "fail": 0, "cancel": 0, "total": 1}   # removed don't count
+
+
+def test_reordering_mid_batch_changes_what_runs_next():
+    # The order a batch started with used to be fixed; sorting/dragging changed nothing.
+    a_running, release = threading.Event(), threading.Event()
+
+    class Conv:
+        calls = []
+
+        def convert(self, request, on_progress, cancel_event, pause_event=None):
+            Conv.calls.append(request.src.name)
+            if request.src.name == "a.ts":
+                a_running.set()
+                release.wait(5)
+            return ConversionResult(status=JobStatus.DONE)
+
+        def end_batch(self, out_paths):
+            pass
+
+    done_evt = threading.Event()
+    qc = QueueController(
+        Conv(), refresh=lambda j: None, record=lambda j, r: None, set_overall=lambda p: None,
+        finished=lambda *a: done_evt.set(), concurrency=lambda: 1,
+        should_delete_source=lambda: False,
+    )
+    a, b, c = (Job(src=Path(n), out_dir=Path("o")) for n in ("a.ts", "b.ts", "c.ts"))
+    qc.start([a, b, c])
+    assert a_running.wait(5)
+    qc.reorder([c, a, b])                   # e.g. the list was sorted while a converts
+    release.set()
+    assert done_evt.wait(5)
+    assert Conv.calls == ["a.ts", "c.ts", "b.ts"]
 
 
 def test_toggle_pause_flips_state():

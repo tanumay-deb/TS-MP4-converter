@@ -9,7 +9,9 @@ A desktop app to batch-convert video files to MP4 (or MKV / MOV / WebM, or extra
 - **Three modes**: Fast remux (instant), Auto (remux + re-encode fallback), or full Re-encode
 - **GPU acceleration** auto-detected: NVENC / Quick Sync / AMF
 - **Parallel conversion** (1–8 simultaneous jobs)
-- **Drag-and-drop** files or whole folders into the window; **drag-to-reorder** the queue
+- **Drag-and-drop** files or whole folders into the window; **drag-to-reorder** the queue, **click a column header to sort** it, or right-click → **Convert next**. Files convert in list order, even when changed mid-batch
+- **Audio tracks** — right-click → **Audio tracks…** to keep only some (e.g. one language of a TV recording)
+- **Free-space check** before starting, and **When conversions finish**: sleep or shut down the PC (Settings menu)
 - **Handles broken sources** — auto-falls-back to re-encode when remux stalls
 - **Handles fake/junk-prefixed `.ts`** — files with a bogus header (e.g. a 1×1 PNG glued in front of the real stream) are auto-detected and converted anyway
 - **Pause / Resume** — suspends running jobs (and holds queued ones) without cancelling
@@ -28,7 +30,7 @@ A desktop app to batch-convert video files to MP4 (or MKV / MOV / WebM, or extra
 - **Per-file logs** saved to a `logs/` folder next to the app (right-click → **Open log**)
 - **Optional**: delete the source file after a successful conversion
 - **Dark/light theme** toggle
-- **Per-file stats**: progress %, encoding speed, ETA
+- **Per-file stats**: length (shown as soon as a file is added), progress %, encoding speed, ETA; the status bar shows the file count, total size and length, and the overall time left
 - **Persistent settings** in `%APPDATA%\TSConverter\settings.json`
 
 ## Install

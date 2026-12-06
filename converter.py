@@ -218,6 +218,18 @@ class _OutputExists(Exception):
     """Skip policy, and the output file already exists."""
 
 
+def _pick_audio(args: list, tracks) -> list:
+    """Swap the handler's audio map for the tracks picked in "Audio tracks…": all of them
+    for "0:a?" (video), the first for "0:a:0?" (audio-only formats hold just one)."""
+    if tracks is None:
+        return args
+    for i, a in enumerate(args):
+        if a in ("0:a?", "0:a:0?") and i and args[i - 1] == "-map":
+            keep = tracks if a == "0:a?" else tracks[:1]
+            return args[:i - 1] + [x for t in keep for x in ("-map", f"0:a:{t}?")] + args[i + 1:]
+    return args
+
+
 class _DiskFull(ConversionError):
     """ffmpeg ran out of disk space. Never retried: a re-encode that happens to fit
     silently swapped a lossless copy for a smaller, worse file (even over an old one)."""
@@ -244,6 +256,7 @@ class _Ctx:
         self.mode = req.mode
         self.conflict = req.conflict
         self.out_format = req.out_format
+        self.audio_tracks = req.audio_tracks
         self.duration = req.duration
         self.out_path: Optional[Path] = None
         self.stage = ""
@@ -454,7 +467,8 @@ class Converter:
 
     def _remux(self, ctx, on_update, cancel_event, handler):
         cmd = (self._input_cmd(ctx)
-               + handler.remux_out_args(ctx.src, aac_only=ctx.mode != Mode.REMUX)
+               + _pick_audio(handler.remux_out_args(ctx.src, aac_only=ctx.mode != Mode.REMUX),
+                             ctx.audio_tracks)
                + self._output_tail(ctx.out_path))
         self._run(cmd, ctx, on_update, cancel_event, stage="Remuxing")
         ctx.actually_used = "remux"
@@ -462,7 +476,8 @@ class Converter:
     def _reencode(self, ctx, on_update, cancel_event, handler, prefer_hw=None):
         out_args, used = handler.reencode_out_args(
             self.prefer_hw if prefer_hw is None else prefer_hw)
-        cmd = self._input_cmd(ctx) + out_args + self._output_tail(ctx.out_path)
+        cmd = (self._input_cmd(ctx) + _pick_audio(out_args, ctx.audio_tracks)
+               + self._output_tail(ctx.out_path))
         is_hw = handler.kind == "video" and used not in ("libx264", "libvpx-vp9")
         if handler.kind == "video":
             stage = f"Re-encoding ({'GPU: ' + used if is_hw else 'CPU'})"

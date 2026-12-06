@@ -3,6 +3,30 @@
 All notable changes to this project. Releases are also published (with installers)
 on the [Releases](https://github.com/tanumay-deb/TS-MP4-converter/releases) page.
 
+## v1.7.8
+- Fixed: "Remove" now works while converting, also when paused. Files that haven't
+  started are skipped; a file that is converting is stopped (you're asked first).
+- Click a column header to sort the list (click again to reverse). Files convert in the
+  list's order, even if you sort or drag them while converting.
+- New columns: # (the conversion order) and Folder. Columns can be made much narrower
+  (Status stopped at a wide minimum), and a scrollbar appears when they don't fit.
+- Shift+Up / Shift+Down select several files with the keyboard.
+- The bottom bar shows how many files are in the list, their total size and length,
+  and, while converting, about how long is left.
+- Every file shows its length right after you add it (it used to stay blank until
+  converting).
+- Right-click → "Convert next" moves the selected files to the front of the queue.
+- Right-click → "Audio tracks…" picks which audio tracks to keep, for example one
+  language of a TV recording. Works on several selected files at once.
+- Fixed: extracting audio to MP3, WAV or FLAC failed for recordings with more than one
+  audio track. The first track (or the one you pick) is used now.
+- Before starting, the app warns when the converted files may not fit on the drive.
+- Settings → When conversions finish: put the PC to sleep or shut it down, with a
+  minute to cancel.
+- Fixed: the feedback form said "Windows 10" on Windows 11.
+- Fixed: the scrollbar on the right of the list disappeared when the columns were
+  wider than the window.
+
 ## v1.7.7
 - Fixed: "Download & install" now really installs the update and reopens the app.
   Before, the download finished but the installer never started (and Windows said

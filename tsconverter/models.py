@@ -64,6 +64,8 @@ class ConversionRequest:
     duration: float = 0.0          # known source duration; 0.0 => engine probes
     out_format: str = "mp4"        # forward-compat for multi-format (M2)
     queued_sources: frozenset = frozenset()   # the batch's sources: Overwrite never replaces one
+    audio_tracks: Optional[tuple] = None      # audio stream numbers to keep; None = all (video)
+                                              # or the first (audio-only formats)
 
 
 @dataclass
@@ -129,12 +131,13 @@ class Job:
     log_lines: list = field(default_factory=list)
     log_path: Optional[Path] = None
     verify_message: Optional[str] = None
+    audio_tracks: Optional[tuple] = None     # picked in "Audio tracks…"; None = default
 
     def to_request(self) -> ConversionRequest:
         return ConversionRequest(
             src=self.src, out_dir=self.out_dir, mode=self.mode,
             conflict=self.conflict, duration=self.duration,
-            out_format=self.out_format,
+            out_format=self.out_format, audio_tracks=self.audio_tracks,
         )
 
     def apply_progress(self, ev: ProgressEvent) -> None:

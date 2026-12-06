@@ -16,6 +16,15 @@ from typing import Callable, List
 from .models import Job, JobStatus
 
 
+class _JobCancel:
+    """Cancel signal for one job: the whole batch was cancelled, or the job was removed."""
+    def __init__(self, batch: threading.Event, removed: set, job: Job):
+        self._batch, self._removed, self._id = batch, removed, id(job)
+
+    def is_set(self) -> bool:
+        return self._batch.is_set() or self._id in self._removed
+
+
 class QueueController:
     def __init__(
         self,
@@ -38,6 +47,9 @@ class QueueController:
         self.cancel_event = threading.Event()
         self.pause_event = threading.Event()
         self._thread = None
+        self._removed: set = set()      # ids of jobs taken off the list during this batch
+        self._order: List[Job] = []     # jobs not started yet, in the list's current order
+        self._order_lock = threading.Lock()
 
     def is_paused(self) -> bool:
         return self.pause_event.is_set()
@@ -45,6 +57,7 @@ class QueueController:
     def start(self, pending: List[Job]) -> None:
         self.cancel_event.clear()
         self.pause_event.clear()
+        self._removed = set()
         self._thread = threading.Thread(
             target=self._run, args=(list(pending),), daemon=True,
             name="conversion-queue",
@@ -54,6 +67,17 @@ class QueueController:
     def cancel(self) -> None:
         self.cancel_event.set()
         self.pause_event.clear()      # let any paused workers proceed to cancel
+
+    def remove(self, jobs) -> None:
+        """Take jobs out of the running batch: not started yet are skipped, a running
+        one is stopped (also while paused) and its partial file deleted."""
+        self._removed.update(id(j) for j in jobs)
+
+    def reorder(self, jobs) -> None:
+        """Jobs not started yet run in this order (the list was sorted or dragged)."""
+        rank = {id(j): i for i, j in enumerate(jobs)}
+        with self._order_lock:
+            self._order.sort(key=lambda j: rank.get(id(j), len(rank)))
 
     def toggle_pause(self) -> bool:
         if self.pause_event.is_set():
@@ -76,7 +100,7 @@ class QueueController:
 
         n_workers = max(1, min(8, self._concurrency()))
         n_workers = min(n_workers, total)
-        counts = {"done": 0, "fail": 0, "cancel": 0, "completed": 0}
+        counts = {"done": 0, "fail": 0, "cancel": 0, "removed": 0, "completed": 0}
         lock = threading.Lock()
         running, overlapped = set(), set()   # ids of jobs converting now / alongside another
         retry_alone: List[Job] = []
@@ -88,14 +112,21 @@ class QueueController:
             self._set_overall(pct)
 
         def worker(job: Job, alone: bool = False):
+            cancel = _JobCancel(self.cancel_event, self._removed, job)
             # Queue-level pause: a not-yet-started job waits here while paused.
             # Jobs already running keep going; only new starts are held back.
-            while self.pause_event.is_set() and not self.cancel_event.is_set():
+            while self.pause_event.is_set() and not cancel.is_set():
                 if job.status != "Paused":
                     job.status = "Paused"
                     self._refresh(job)
                 time.sleep(0.2)
 
+            if id(job) in self._removed:     # taken off the list before it started
+                with lock:
+                    counts["removed"] += 1
+                    counts["completed"] += 1
+                update_overall()
+                return
             if self.cancel_event.is_set():
                 job.status = JobStatus.CANCELLED.value
                 self._refresh(job)
@@ -106,6 +137,7 @@ class QueueController:
                 return
 
             job.status = "Running"
+            job.started_at = time.time()      # the overall ETA times each file from here
             self._refresh(job)
             with lock:
                 if running:
@@ -121,7 +153,7 @@ class QueueController:
             # onto the Job here. pause_event also suspends a running ffmpeg.
             result = self._converter.convert(
                 replace(job.to_request(), queued_sources=sources),
-                on_progress, self.cancel_event, self.pause_event)
+                on_progress, cancel, self.pause_event)
             with lock:
                 running.discard(id(job))
             if result.disk_full and not alone and id(job) in overlapped:
@@ -153,7 +185,7 @@ class QueueController:
                         pass
             elif result.status == JobStatus.CANCELLED:
                 with lock:
-                    counts["cancel"] += 1
+                    counts["removed" if id(job) in self._removed else "cancel"] += 1
                 if job.out_path and job.out_path.exists():
                     try:
                         job.out_path.unlink()
@@ -168,12 +200,22 @@ class QueueController:
                 counts["completed"] += 1
             update_overall()
 
+        def run_next(_):
+            # Take the next job when a worker frees up, not when the batch starts, so
+            # sorting or dragging the list mid-batch changes what converts next.
+            with self._order_lock:
+                job = self._order.pop(0)
+            worker(job)
+
+        with self._order_lock:
+            self._order = list(pending)
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=n_workers, thread_name_prefix="ffmpeg-worker"
         ) as pool:
-            list(pool.map(worker, pending))
+            list(pool.map(run_next, range(total)))
         for job in retry_alone:              # one at a time, now that the others are done
             worker(job, alone=True)
 
         self._converter.end_batch([j.out_path for j in pending])
-        self._finished(counts["done"], counts["fail"], counts["cancel"], total)
+        # Removed files are no longer part of the batch, so not part of "x/y done" either.
+        self._finished(counts["done"], counts["fail"], counts["cancel"], total - counts["removed"])

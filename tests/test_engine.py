@@ -268,6 +268,41 @@ def test_overwrite_never_replaces_a_file_still_in_the_queue(tmp_path, monkeypatc
     assert mp4.read_bytes() == before
 
 
+def _make_two_audio_clip(path):
+    """Video + two audio tracks (jpn, eng), like a dual-language TV recording."""
+    subprocess.run(
+        [FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
+         "-f", "lavfi", "-i", "testsrc=duration=1:size=128x96:rate=10",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+         "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-c:a", "aac",
+         "-metadata:s:a:0", "language=jpn", "-metadata:s:a:1", "language=eng",
+         "-f", "mpegts", str(path)], creationflags=CREATE_NO_WINDOW, check=True)
+
+
+def test_audio_only_formats_take_one_track(tmp_path, monkeypatch):
+    # MP3/WAV/FLAC hold one audio stream; mapping both failed "Could not write header".
+    monkeypatch.setattr(c, "get_logs_dir", lambda: tmp_path)
+    src = tmp_path / "dual.ts"
+    _make_two_audio_clip(src)
+    for fmt in ("mp3", "wav", "flac"):
+        r = _convert(src, tmp_path / "out", mode=Mode.AUTO, out_format=fmt)
+        assert r.status == JobStatus.DONE, (fmt, r.error)
+
+
+def test_picked_audio_track_is_the_only_one_kept(tmp_path, monkeypatch):
+    from tsconverter.media.probe import audio_tracks
+    monkeypatch.setattr(c, "get_logs_dir", lambda: tmp_path)
+    src = tmp_path / "dual.ts"
+    _make_two_audio_clip(src)
+    assert [t["lang"] for t in audio_tracks(src)] == ["jpn", "eng"]
+    r = _convert(src, tmp_path / "out", mode=Mode.AUTO, audio_tracks=(1,))
+    assert r.status == JobStatus.DONE, r.error
+    assert [t["lang"] for t in audio_tracks(r.out_path)] == ["eng"]
+    mp3 = _convert(src, tmp_path / "out", mode=Mode.AUTO, out_format="mp3", audio_tracks=(1,))
+    assert mp3.status == JobStatus.DONE and len(audio_tracks(mp3.out_path)) == 1
+
+
 def test_failed_overwrite_keeps_the_existing_file(tmp_path, monkeypatch):
     monkeypatch.setattr(c, "get_logs_dir", lambda: tmp_path)
     src = tmp_path / "clip.ts"

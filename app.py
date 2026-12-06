@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import concurrent.futures
+import ctypes
+import heapq
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,8 +31,10 @@ from converter import (
     MODE_LABELS,
     Mode,
     get_logs_dir,
+    probe_duration,
 )
 from tsconverter.media.hwaccel import working_hw_encoders
+from tsconverter.media.probe import audio_tracks
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -44,7 +49,7 @@ except ImportError:
     _HAS_SVTTK = False
 
 APP_NAME = "TS to MP4 Converter"
-APP_VERSION = "1.7.7"
+APP_VERSION = "1.7.8"
 SAME_AS_SOURCE = "(same folder as source)"
 
 
@@ -78,6 +83,7 @@ class Settings:
         "col_widths": {},
         "show_thumbs": False,
         "last_seen_version": "",
+        "eta_rates": {},              # mode -> bytes/s of the last batch, for the first ETA
     }
 
     def __init__(self):
@@ -164,6 +170,79 @@ def updater_cmdline(setup_path, app_exe, wait: int = 2) -> str:
     """
     return (f'cmd /c "timeout /t {wait} /nobreak >nul & "{setup_path}" /SILENT '
             f'/SUPPRESSMSGBOXES /CLOSEAPPLICATIONS & start "" "{app_exe}""')
+
+
+def power_action(action):
+    """Windows: "sleep" or "shutdown" the PC (Settings > When conversions finish)."""
+    if action == "shutdown":
+        subprocess.Popen(["shutdown", "/s", "/t", "0"], creationflags=0x08000000)
+    elif action == "sleep":
+        # hibernate=False: sleep. (The rundll32 way passes junk args and can hibernate.)
+        ctypes.windll.powrprof.SetSuspendState(False, True, False)
+
+
+def space_shortfall(outputs) -> list:
+    """[(folder, bytes_needed, bytes_free)] for each drive the outputs probably won't fit
+    on. outputs: (output folder, source size) pairs; an output is estimated at its
+    source's size (a remux keeps it, a re-encode varies). Drives are told apart by st_dev,
+    so mount points and UNC shares count separately."""
+    need, free, where = {}, {}, {}
+    for folder, size in outputs:
+        d = Path(folder)
+        while not d.exists() and d.parent != d:     # an output folder may not exist yet
+            d = d.parent
+        try:
+            dev = os.stat(d).st_dev
+            if dev not in free:
+                free[dev], where[dev] = shutil.disk_usage(d).free, d
+        except OSError:
+            continue
+        need[dev] = need.get(dev, 0) + size
+    return [(where[k], need[k], free[k]) for k in need if need[k] > free[k]]
+
+
+def file_rate(jobs) -> float:
+    """Bytes per second one file job gets through, from this batch's finished files:
+    size / (finish - start), so probing, copying, the +faststart rewrite and verifying
+    all count. 0 until a file has finished."""
+    done = [j for j in jobs if j.status == "Done" and j.started_at and j.completed_at]
+    busy = sum(j.completed_at - j.started_at for j in done)
+    return sum(j.file_size for j in done) / busy if busy > 0 else 0.0
+
+
+def batch_eta(jobs, now: float, workers: int, prior_rate: float = 0.0) -> float:
+    """Seconds left for this batch (jobs in list order), 0 if unknown yet.
+
+    Each file takes size / rate (file_rate, else the last batch's, else the running files'
+    progress); files run `workers` at a time; the ETA is when the last one ends. Not the
+    running files' current speed: a file that just started reports almost none, which
+    made the estimate jump (20 min -> 4 h -> 19 min) and missed the end-of-file rewrite.
+    """
+    running = [j for j in jobs if j.status == "Running" and j.started_at]
+    queued = [j for j in jobs if j.status in ("Queued", "Paused")]
+
+    def credit(j):         # share of a running file done, by its progress bar
+        p = min(j.seconds_done / j.duration, 1.0) if j.duration else 0.0
+        copy = j.mode != Mode.REENCODE and j.out_format in ("mp4", "mov", "m4a")
+        return p / 2 if copy else p     # a copy's bar hits 100% before the rewrite pass
+
+    rate = file_rate(jobs) or prior_rate
+    if not rate:
+        seen = [j.file_size * credit(j) / (now - j.started_at) for j in running
+                if credit(j) and now > j.started_at]
+        rate = sum(seen) / len(seen) if seen else 0.0
+    if rate <= 0 or not (running or queued):
+        return 0.0
+    def left(j):           # a running file's time to go; once past its expected time, by its bar
+        t = j.file_size / rate - (now - j.started_at)
+        return t if t > 0 else j.file_size * (1 - credit(j)) / rate
+
+    ends = [left(j) for j in running]          # when each busy worker frees up
+    ends += [0.0] * max(0, workers - len(ends))
+    heapq.heapify(ends)
+    for j in queued:
+        heapq.heappush(ends, heapq.heappop(ends) + j.file_size / rate)
+    return max(ends)
 
 
 SUPPORTED_EXTS = (".ts", ".m2ts", ".mts", ".mkv", ".mp4", ".mov", ".avi",
@@ -337,29 +416,37 @@ class App:
         list_wrap = ttk.Frame(self.root, padding=(10, 4))
         list_wrap.pack(fill="both", expand=True)
 
-        cols = ("file", "size", "duration", "status", "progress", "speed", "eta")
+        cols = ("num", "file", "folder", "size", "duration", "status", "progress", "speed", "eta")
         # height=3: a small requested size. The default 10 rows x 53px thumbnail rows
         # outgrew the window, and pack then squeezed out the bottom bar packed after it.
         self.tree = ttk.Treeview(list_wrap, columns=cols, show="headings", selectmode="extended",
                                  height=3)
         # (key, label, default width, min width, stretch, anchor). Only File/Status
         # stretch, so window resizes and border drags don't reshuffle numeric columns.
+        # Defaults add up to the default window's 860px list; min widths stay small, as
+        # dragging a border can't go below them (Status stopped at 120).
         headings = [
-            ("file", "File", 260, 140, True, "w"),
-            ("size", "Size", 80, 50, False, "e"),
-            ("duration", "Length", 80, 50, False, "e"),
-            ("status", "Status", 200, 120, True, "w"),
-            ("progress", "Progress", 80, 50, False, "e"),
-            ("speed", "Speed", 70, 50, False, "e"),
-            ("eta", "ETA", 70, 50, False, "e"),
+            ("num", "#", 36, 24, False, "e"),
+            ("file", "File", 210, 60, True, "w"),
+            ("folder", "Folder", 140, 40, True, "w"),
+            ("size", "Size", 70, 40, False, "e"),
+            ("duration", "Length", 66, 40, False, "e"),
+            ("status", "Status", 150, 40, True, "w"),
+            ("progress", "Progress", 64, 40, False, "e"),
+            ("speed", "Speed", 56, 40, False, "e"),
+            ("eta", "ETA", 56, 40, False, "e"),
         ]
         saved = self.settings.get("col_widths")
         saved = saved if isinstance(saved, dict) else {}
+        self._headings = {h[0]: h[1] for h in headings}      # key -> label
+        self._sort = None                                     # (key, reverse) shown with ▲/▼
         for key, label, width, minw, stretch, anchor in headings:
             w = saved.get(key)
             if not isinstance(w, int) or w < minw:   # settings.json is hand-editable
                 w = width
-            self.tree.heading(key, text=label)
+            # Every column but # sorts (# is the position, i.e. the conversion order).
+            self.tree.heading(key, text=label,
+                              command=(lambda k=key: self._sort_by(k)) if key != "num" else "")
             self.tree.column(key, width=w, minwidth=minw, stretch=stretch, anchor=anchor)
         self.tree.tag_configure("failed", foreground="#b00020")
         self.tree.tag_configure("done", foreground="#0a7d29")
@@ -367,15 +454,27 @@ class App:
         self.tree.tag_configure("running", foreground="#0a4d9e")
         self.tree.bind("<Double-1>", self._on_row_double_click)
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
+        self.tree.bind("<Shift-Up>", lambda e: self._extend_selection(-1))
+        self.tree.bind("<Shift-Down>", lambda e: self._extend_selection(1))
         self.tree.bind("<Button-3>", self._on_right_click)
         self.tree.bind("<ButtonPress-1>", self._on_tree_press, add="+")
         self.tree.bind("<B1-Motion>", self._on_tree_drag, add="+")
         self.tree.bind("<ButtonRelease-1>", self._on_tree_release, add="+")
 
         sb = ttk.Scrollbar(list_wrap, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
+        hsb = ttk.Scrollbar(list_wrap, orient="horizontal", command=self.tree.xview)
+
+        def xscroll(lo, hi):     # shown only while the columns are wider than the list
+            hsb.set(lo, hi)
+            if float(lo) <= 0 and float(hi) >= 1:
+                hsb.pack_forget()
+            elif not hsb.winfo_ismapped():
+                hsb.pack(side="bottom", fill="x", before=self.tree)
+        self.tree.configure(yscrollcommand=sb.set, xscrollcommand=xscroll)
+        # Scrollbar first: the list asks for all its columns' width and, packed first,
+        # took the scrollbar's room whenever the columns were wider than the window.
         sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
         self._apply_thumbs_mode()
 
         # Drop hint overlay
@@ -395,6 +494,8 @@ class App:
         bot_row.pack(fill="x")
         self.status_label = ttk.Label(bot_row, text=self._initial_status_text())
         self.status_label.pack(side="left")
+        self.count_label = ttk.Label(bot_row, foreground="#888")      # "12 files"
+        self.count_label.pack(side="left", padx=(16, 0))
 
         self.cancel_btn = ttk.Button(bot_row, text="Cancel", command=self.cancel_all, state="disabled")
         self.cancel_btn.pack(side="right", padx=2)
@@ -419,7 +520,9 @@ class App:
         self.ctx_menu.add_command(label="Open log", command=self.open_log_file)
         self.ctx_menu.add_command(label="Preview", command=self.preview_selected)
         self.ctx_menu.add_command(label="Inspect", command=self.inspect_selected)
+        self.ctx_menu.add_command(label="Audio tracks…", command=self.choose_audio_tracks)
         self.ctx_menu.add_separator()
+        self.ctx_menu.add_command(label="Convert next", command=self.convert_next)
         self.ctx_menu.add_command(label="Remove from list", command=self.remove_selected)
 
     def _build_menu(self):
@@ -457,6 +560,14 @@ class App:
             variable=self.tray_var, command=self._on_tray_change,
             state="normal" if tray.available() else "disabled",
         )
+        # Not saved: a forgotten "Shut down" must not carry over to the next launch.
+        self.when_done_var = tk.StringVar(value="nothing")
+        if os.name == "nt":
+            done_menu = tk.Menu(edit_menu, tearoff=0)
+            for label, val in (("Do nothing", "nothing"), ("Sleep", "sleep"),
+                               ("Shut down", "shutdown")):
+                done_menu.add_radiobutton(label=label, variable=self.when_done_var, value=val)
+            edit_menu.add_cascade(label="When conversions finish", menu=done_menu)
         edit_menu.add_separator()
         saved_theme = self.settings.get("theme")
         if saved_theme not in ("light", "dark"):
@@ -553,22 +664,86 @@ class App:
             new_jobs.append(job)
         if added:
             self._refresh_button_state()
-            self._save_queue()
+            self._apply_order()     # numbers the new rows; they go last, so no sort arrow
+            self._in_background(new_jobs, lambda j: probe_duration(j.src), self._set_length)
             if self.show_thumbs_var.get():
                 self._load_thumbs_async(new_jobs, self._THUMB_W, self._set_row_thumb,
                                         height=self._THUMB_H)
 
     def remove_selected(self):
-        if self.is_running:
-            return
-        for iid in self.tree.selection():
+        sel = self.tree.selection()
+        if self.is_running and sel:
+            # Also mid-batch (running or paused): files not started yet are skipped,
+            # one that is converting is stopped and its partial file deleted.
+            jobs = [self.job_by_iid[i] for i in sel if i in self.job_by_iid]
+            busy = sum(j.status == "Running" for j in jobs)
+            if busy and not messagebox.askyesno(
+                    "Remove from list",
+                    f"{busy} of these file(s) {'is' if busy == 1 else 'are'} converting right "
+                    f"now. Stop {'it' if busy == 1 else 'them'} and remove from the list?"):
+                return
+            self.queue.remove(jobs)
+        for iid in sel:
             job = self.job_by_iid.pop(iid, None)
             if job:
                 self.jobs.remove(job)
             self._row_thumbs.pop(iid, None)   # iid = id(job); a reused id must not inherit it
             self.tree.delete(iid)
         self._refresh_button_state()
-        self._save_queue()
+        self._apply_order(self._sort)       # renumber; still sorted, so keep the arrow
+
+    def convert_next(self):
+        """Move the selected files to the top: the list order is the conversion order,
+        also for files waiting in a running batch."""
+        sel = set(self.tree.selection())
+        picked = [j for j in self.jobs if str(id(j)) in sel]
+        if picked:
+            self.jobs = picked + [j for j in self.jobs if str(id(j)) not in sel]
+            self._apply_order()
+
+    def choose_audio_tracks(self):
+        """Pick which audio tracks to keep, for all selected files (TV recordings often
+        carry several languages). The first selected file's tracks are listed."""
+        jobs = [self.job_by_iid[i] for i in self.tree.selection() if i in self.job_by_iid]
+        if not jobs:
+            return
+        tracks = audio_tracks(jobs[0].src)
+        if len(tracks) < 2:
+            messagebox.showinfo("Audio tracks", f"{jobs[0].src.name} has "
+                                f"{'one audio track' if tracks else 'no audio tracks'}.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Audio tracks")
+        win.transient(self.root)
+        body = ttk.Frame(win, padding=16)
+        body.pack(fill="both", expand=True)
+        many = f" (applies to the {len(jobs)} selected files)" if len(jobs) > 1 else ""
+        ttk.Label(body, text=f"Keep these audio tracks{many}:").pack(anchor="w", pady=(0, 8))
+        current = jobs[0].audio_tracks
+        picks = []
+        for n, t in enumerate(tracks):
+            var = tk.BooleanVar(value=current is None or n in current)
+            desc = " · ".join(str(x) for x in (t["lang"] or "unknown language", t["codec"],
+                                                f"{t['channels']} ch" if t["channels"] else "",
+                                                t["title"]) if x)
+            ttk.Checkbutton(body, text=f"Track {n + 1}: {desc}", variable=var).pack(anchor="w")
+            picks.append(var)
+        ttk.Label(body, text="MP3, WAV and FLAC keep only the first ticked track.",
+                  foreground="#888").pack(anchor="w", pady=(8, 0))
+
+        def ok():
+            keep = tuple(n for n, v in enumerate(picks) if v.get())
+            if not keep:
+                messagebox.showinfo("Audio tracks", "Tick at least one track.", parent=win)
+                return
+            for j in jobs:
+                j.audio_tracks = None if len(keep) == len(tracks) else keep
+            win.destroy()
+        btns = ttk.Frame(body)
+        btns.pack(fill="x", pady=(12, 0))
+        ttk.Button(btns, text="OK", command=ok,
+                   style="Accent.TButton" if _HAS_SVTTK else "TButton").pack(side="right")
+        ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="right", padx=6)
 
     def clear_files(self):
         if self.is_running:
@@ -672,13 +847,25 @@ class App:
         conflict = self._selected_conflict()
         out_format = self._selected_format()
         output_val = self.output_var.get()
+
+        def out_dir(j):
+            return j.src.parent if output_val == SAME_AS_SOURCE else Path(output_val)
+
+        if REGISTRY[out_format].kind == "video":       # audio outputs are far smaller
+            todo = [j for j in self.jobs if j.status != "Done"]
+            short = space_shortfall((out_dir(j), j.file_size) for j in todo)
+            if short and not messagebox.askyesno("Not enough free space?", "\n".join(
+                    f"{d}: about {fmt_size(need)} needed, {fmt_size(free)} free"
+                    for d, need, free in short) + "\n\nThe converted files may not fit. "
+                    "Start anyway?", icon="warning"):
+                return
         for j in self.jobs:
             if j.status in ("Done",):
                 continue
             j.mode = mode
             j.conflict = conflict
             j.out_format = out_format
-            j.out_dir = j.src.parent if output_val == SAME_AS_SOURCE else Path(output_val)
+            j.out_dir = out_dir(j)
             j.status = "Queued"
             j.stage = ""
             j.error = None
@@ -702,7 +889,25 @@ class App:
         self.overall_progress.config(value=0)
 
         pending = [j for j in self.jobs if j.status != "Done"]
+        self._batch = pending
+        rates = self.settings.get("eta_rates")
+        self._prior_rate = float(rates.get(mode.value, 0)) if isinstance(rates, dict) else 0.0
         self.queue.start(pending)
+        self.root.after(1000, self._tick_eta)
+
+    def _tick_eta(self):
+        """Every second during a batch: "Converting... • about 12:34 left"."""
+        if not self.is_running:
+            return
+        if not self.queue.is_paused() and not self.queue.cancel_event.is_set():
+            batch = {id(j) for j in self._batch}     # list order; removed files are gone
+            eta = fmt_eta(batch_eta([j for j in self.jobs if id(j) in batch], time.time(),
+                                    int(self.settings.get("concurrency") or 2), self._prior_rate))
+            then = {"sleep": "  •  then sleep", "shutdown": "  •  then shut down"}.get(
+                self.when_done_var.get(), "")
+            self.status_label.config(
+                text="Converting..." + (f"  •  about {eta} left" if eta else "") + then)
+        self.root.after(1000, self._tick_eta)
 
     def cancel_all(self):
         if not self.is_running:
@@ -736,8 +941,41 @@ class App:
         self.status_label.config(text=summary)
         self._refresh_button_state()
         self._save_queue()
+        # Remember this batch's per-file speed per mode: the next batch's ETA starts from it.
+        rate = file_rate(self._batch)
+        if rate:
+            rates = self.settings.get("eta_rates")
+            rates = dict(rates) if isinstance(rates, dict) else {}
+            rates[self._batch[0].mode.value] = rate
+            self.settings.set("eta_rates", rates)
+            self.settings.save()
         if self._hidden and self.tray:
             self.tray.notify(summary, "Conversions finished")
+        # Not after Cancel, nor for an empty batch (Start with everything already done).
+        if self.when_done_var.get() != "nothing" and total and not cancelled:
+            self._when_done_countdown(self.when_done_var.get())
+
+    def _when_done_countdown(self, action, seconds=60):
+        """Sleep or shut down after the batch, with a minute to cancel."""
+        self.when_done_var.set("nothing")        # once per choice: not again after waking up
+        what = "Shutting down" if action == "shutdown" else "Going to sleep"
+        win = tk.Toplevel(self.root)             # not transient: shows even if hidden in tray
+        win.title("Conversions finished")
+        win.attributes("-topmost", True)
+        msg = ttk.Label(win, padding=(24, 20, 24, 8))
+        msg.pack()
+        ttk.Button(win, text="Cancel", command=win.destroy).pack(pady=(0, 16))
+
+        def tick(n):
+            if not win.winfo_exists():
+                return                           # cancelled
+            if n <= 0:
+                win.destroy()
+                power_action(action)
+                return
+            msg.config(text=f"All conversions finished. {what} in {n} s…")
+            win.after(1000, tick, n - 1)
+        tick(seconds)
 
     def retry_failed(self):
         """Re-queue every Failed job and run them again."""
@@ -1015,10 +1253,14 @@ class App:
     _THUMB_W, _THUMB_H = 80, 45     # list-row thumbnail box (16:9)
 
     def _load_thumbs_async(self, jobs, width, on_ready, height=None):
-        """Extract thumbnails on the shared 4-worker pool; on_ready(job, png_or_None)
-        runs on the UI thread."""
-        futs = {self._thumb_pool.submit(thumbnail.extract_thumbnail, j.src, width, height=height): j
-                for j in jobs}
+        """Thumbnails in the background; on_ready(job, png_or_None) on the UI thread."""
+        self._in_background(
+            jobs, lambda j: thumbnail.extract_thumbnail(j.src, width, height=height), on_ready)
+
+    def _in_background(self, jobs, fn, on_ready):
+        """fn(job) on the shared 4-worker pool; on_ready(job, result_or_None) runs on the
+        UI thread."""
+        futs = {self._thumb_pool.submit(fn, j): j for j in jobs}
         if not futs:
             return
 
@@ -1029,11 +1271,25 @@ class App:
                 if fut.cancelled():         # the app is closing
                     continue
                 try:
-                    png = fut.result()
+                    res = fut.result()
                 except Exception:
-                    png = None
-                self.root.after(0, on_ready, futs[fut], png)
+                    res = None
+                self.root.after(0, on_ready, futs[fut], res)
         threading.Thread(target=work, daemon=True).start()
+
+    def _set_length(self, job, seconds):
+        """Length probed right after adding (it used to stay blank until converting)."""
+        if seconds and not job.duration:
+            job.duration = seconds
+            self._refresh_row(job)
+            self._update_totals()
+
+    def _update_totals(self):
+        """Bottom bar: "12 files  •  38.4 GB  •  26:14:05" (lengths as they get probed)."""
+        n = len(self.jobs)
+        parts = [f"{n} file{'' if n == 1 else 's'}", fmt_size(sum(j.file_size for j in self.jobs)),
+                 fmt_duration(sum(j.duration for j in self.jobs))] if n else []
+        self.count_label.config(text="  •  ".join(p for p in parts if p))
 
     def _on_thumbs_toggle(self):
         self.settings.set("show_thumbs", bool(self.show_thumbs_var.get()))
@@ -1134,8 +1390,11 @@ class App:
             status_text = "Skipped (output already exists)"
         speed_text = f"{job.speed:.1f}x" if job.speed > 0 and job.status == "Running" else ""
         eta_text = fmt_eta(job.eta_seconds) if job.status == "Running" else ""
+        iid = str(id(job))
         return (
+            self.tree.set(iid, "num") if self.tree.exists(iid) else "",   # set by _renumber
             job.src.name,
+            str(job.src.parent),
             fmt_size(job.file_size),
             fmt_duration(job.duration),
             status_text,
@@ -1146,6 +1405,58 @@ class App:
 
     _STATUS_TAGS = {"Done": "done", "Failed": "failed",
                     "Cancelled": "cancelled", "Running": "running"}
+
+    _SORT_KEYS = {
+        "file": lambda j: j.src.name.lower(),
+        "folder": lambda j: str(j.src.parent).lower(),
+        "size": lambda j: j.file_size,
+        "duration": lambda j: j.duration,
+        "status": lambda j: j.status,
+        "progress": lambda j: j.progress_pct,
+        "speed": lambda j: j.speed,
+        "eta": lambda j: j.eta_seconds,
+    }
+
+    def _sort_by(self, key):
+        """Header click: sort by that column, again to reverse. The list order is the
+        conversion order, also for files not started yet in a running batch."""
+        reverse = self._sort == (key, False)
+        self.jobs.sort(key=self._SORT_KEYS[key], reverse=reverse)
+        self._apply_order((key, reverse))
+
+    def _apply_order(self, sort=None):
+        """Show self.jobs' order in the list (numbered) and use it for conversion."""
+        for i, job in enumerate(self.jobs):
+            self.tree.move(str(id(job)), "", i)
+        self._sort = sort                    # None after a manual drag: no arrow
+        for k, label in self._headings.items():
+            arrow = (" ▼" if sort[1] else " ▲") if sort and sort[0] == k else ""
+            self.tree.heading(k, text=label + arrow)
+        self._renumber()
+        self._save_queue()
+        if self.is_running:
+            self.queue.reorder(self.jobs)
+
+    def _renumber(self):
+        for i, iid in enumerate(self.tree.get_children(), 1):
+            self.tree.set(iid, "num", i)
+
+    def _extend_selection(self, step):
+        """Shift+Up/Down: grow or shrink the selection from its anchor, the end of the
+        selection away from the focused row."""
+        rows = self.tree.get_children()
+        if not rows:
+            return "break"
+        cur = self.tree.focus() or (self.tree.selection() or rows)[0]
+        idx = rows.index(cur)
+        sel = sorted(rows.index(i) for i in self.tree.selection()) or [idx]
+        anchor = sel[0] if idx >= sel[-1] else sel[-1] if idx <= sel[0] else idx
+        new = max(0, min(len(rows) - 1, idx + step))
+        lo, hi = sorted((anchor, new))
+        self.tree.selection_set(rows[lo:hi + 1])
+        self.tree.focus(rows[new])
+        self.tree.see(rows[new])
+        return "break"                       # skip ttk's default (single-row) Up/Down
 
     def _refresh_row(self, job: Job):
         # Called from worker threads on every ffmpeg progress tick. Mark the row
@@ -1175,6 +1486,7 @@ class App:
         self.root.after(0, lambda: self.overall_progress.config(value=pct))
 
     def _refresh_button_state(self):
+        self._update_totals()
         has_jobs = bool(self.jobs)
         self.start_btn.config(state="normal" if has_jobs and not self.is_running else "disabled")
         has_failed = any(j.status == "Failed" for j in self.jobs)
@@ -1196,7 +1508,8 @@ class App:
         row = self.tree.identify_row(event.y)
         if not row:
             return
-        self.tree.selection_set(row)
+        if row not in self.tree.selection():     # keep a multi-selection for its actions
+            self.tree.selection_set(row)
         job = self.job_by_iid.get(row)
         log_state = "normal" if (job and job.log_path and job.log_path.exists()) else "disabled"
         try:
@@ -1206,9 +1519,7 @@ class App:
         self.ctx_menu.post(event.x_root, event.y_root)
 
     def _on_tree_press(self, event):
-        if self.is_running:
-            self._drag_iid = None
-            return
+        # Dragging works mid-batch too: files not started yet follow the new order.
         region = self.tree.identify_region(event.x, event.y)
         if region not in ("cell", "tree"):
             self._drag_iid = None
@@ -1217,7 +1528,7 @@ class App:
         self._drag_started = False
 
     def _on_tree_drag(self, event):
-        if not self._drag_iid or self.is_running:
+        if not self._drag_iid:
             return
         target = self.tree.identify_row(event.y)
         if not target or target == self._drag_iid:
@@ -1230,13 +1541,9 @@ class App:
     def _on_tree_release(self, _event):
         if self._drag_started:
             self.tree.config(cursor="")
-            new_order = []
-            for iid in self.tree.get_children():
-                job = self.job_by_iid.get(iid)
-                if job:
-                    new_order.append(job)
-            self.jobs = new_order
-            self._save_queue()
+            self.jobs = [self.job_by_iid[i] for i in self.tree.get_children()
+                         if i in self.job_by_iid]
+            self._apply_order()
         self._drag_iid = None
         self._drag_started = False
 
