@@ -245,6 +245,13 @@ def batch_eta(jobs, now: float, workers: int, prior_rate: float = 0.0) -> float:
     return max(ends)
 
 
+def same_audio_tracks(jobs, langs) -> list:
+    """The jobs whose audio tracks have these languages, in this order. A track number
+    picked from one file's list means the same track only in those: in the others it is
+    another language, or missing, which left the video with no sound at all."""
+    return [j for j in jobs if [t["lang"] for t in audio_tracks(j.src)] == langs]
+
+
 SUPPORTED_EXTS = (".ts", ".m2ts", ".mts", ".mkv", ".mp4", ".mov", ".avi",
                   ".flv", ".webm", ".wmv", ".m4v", ".mpg", ".mpeg")
 
@@ -306,6 +313,10 @@ class App:
 
     def _setup_window(self):
         self.root.title(APP_NAME)
+        # Our icon on every window (the build bundles it); else Tk's feather shows instead.
+        ico = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "assets" / "icon.ico"
+        if os.name == "nt" and ico.exists():
+            self.root.iconbitmap(default=str(ico))
         # Size only: a saved position on an unplugged monitor opened the window off-screen.
         size = str(self.settings.get("geometry")).split("+")[0].split("-")[0]
         try:
@@ -717,7 +728,7 @@ class App:
         win.transient(self.root)
         body = ttk.Frame(win, padding=16)
         body.pack(fill="both", expand=True)
-        many = f" (applies to the {len(jobs)} selected files)" if len(jobs) > 1 else ""
+        many = " (applies to the selected files with these same tracks)" if len(jobs) > 1 else ""
         ttk.Label(body, text=f"Keep these audio tracks{many}:").pack(anchor="w", pady=(0, 8))
         current = jobs[0].audio_tracks
         picks = []
@@ -728,17 +739,22 @@ class App:
                                                 t["title"]) if x)
             ttk.Checkbutton(body, text=f"Track {n + 1}: {desc}", variable=var).pack(anchor="w")
             picks.append(var)
-        ttk.Label(body, text="MP3, WAV and FLAC keep only the first ticked track.",
-                  foreground="#888").pack(anchor="w", pady=(8, 0))
+        ttk.Label(body, text="Audio-only formats (MP3, M4A, WAV, FLAC, Opus) keep only the "
+                  "first ticked track.", foreground="#888").pack(anchor="w", pady=(8, 0))
 
         def ok():
             keep = tuple(n for n, v in enumerate(picks) if v.get())
             if not keep:
                 messagebox.showinfo("Audio tracks", "Tick at least one track.", parent=win)
                 return
-            for j in jobs:
+            same = [jobs[0]] + same_audio_tracks(jobs[1:], [t["lang"] for t in tracks])
+            for j in same:
                 j.audio_tracks = None if len(keep) == len(tracks) else keep
             win.destroy()
+            if len(same) < len(jobs):
+                messagebox.showinfo("Audio tracks", f"{len(jobs) - len(same)} of the selected "
+                                    "files have different audio tracks, so they were left "
+                                    "as they were.")
         btns = ttk.Frame(body)
         btns.pack(fill="x", pady=(12, 0))
         ttk.Button(btns, text="OK", command=ok,
@@ -890,6 +906,8 @@ class App:
 
         pending = [j for j in self.jobs if j.status != "Done"]
         self._batch = pending
+        # The batch keeps this many workers; a new Parallel setting applies to the next one.
+        self._workers = int(self.settings.get("concurrency") or 2)
         rates = self.settings.get("eta_rates")
         self._prior_rate = float(rates.get(mode.value, 0)) if isinstance(rates, dict) else 0.0
         self.queue.start(pending)
@@ -902,7 +920,7 @@ class App:
         if not self.queue.is_paused() and not self.queue.cancel_event.is_set():
             batch = {id(j) for j in self._batch}     # list order; removed files are gone
             eta = fmt_eta(batch_eta([j for j in self.jobs if id(j) in batch], time.time(),
-                                    int(self.settings.get("concurrency") or 2), self._prior_rate))
+                                    self._workers, self._prior_rate))
             then = {"sleep": "  •  then sleep", "shutdown": "  •  then shut down"}.get(
                 self.when_done_var.get(), "")
             self.status_label.config(
@@ -1004,6 +1022,11 @@ class App:
         self.settings.save()
 
     def _check_updates_async(self, manual=False):
+        if updater.store_package():      # the Microsoft Store installs the updates
+            if manual:
+                webbrowser.open("ms-windows-store://downloadsandupdates")
+            return
+
         def work():
             info = updater.check_for_update(APP_VERSION)
             self.root.after(0, lambda: self._on_update_result(info, manual))

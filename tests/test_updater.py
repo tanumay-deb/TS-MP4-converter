@@ -1,7 +1,23 @@
 """Update-checker: semver comparison and the GitHub release parse (mocked)."""
 import json
+from types import SimpleNamespace
+
+import pytest
 
 import tsconverter.updater as u
+
+
+def test_not_a_store_package_when_run_normally():
+    assert u.store_package() is False          # tests never run inside an MSIX package
+
+
+@pytest.mark.parametrize("result, packaged", [(122, True), (15700, False)])
+def test_store_package_reads_windows_package_api(monkeypatch, result, packaged):
+    # 122 = buffer too small (there is a package); 15700 = APPMODEL_ERROR_NO_PACKAGE
+    kernel32 = SimpleNamespace(GetCurrentPackageFullName=lambda length, buf: result)
+    monkeypatch.setattr(u, "ctypes", SimpleNamespace(
+        c_uint32=int, byref=lambda x: x, windll=SimpleNamespace(kernel32=kernel32)))
+    assert u.store_package() is packaged
 
 
 def test_is_newer_handles_two_and_three_part_versions():

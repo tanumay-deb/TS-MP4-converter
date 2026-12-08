@@ -94,3 +94,17 @@ jobs:
             --urls "$base/download/$tag/TSConverter-${{ steps.ver.outputs.version }}-setup.exe" `
             --release-notes-url "$base/tag/$tag" --release-date (Get-Date -Format yyyy-MM-dd) `
             --submit --token $env:WINGET_TOKEN
+
+      - name: Build the Microsoft Store package (MSIX)
+        id: msix
+        continue-on-error: true   # never blocks a release
+        shell: pwsh
+        run: .\packaging\msix.ps1 -Version ${{ steps.ver.outputs.version }}
+
+      - name: Keep the Store package as a build artifact (unsigned; the Store signs it)
+        if: steps.msix.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-package-${{ steps.ver.outputs.version }}
+          path: dist/TSConverter-*.msix
+          if-no-files-found: error

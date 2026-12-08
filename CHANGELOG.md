@@ -3,6 +3,17 @@
 All notable changes to this project. Releases are also published (with installers)
 on the [Releases](https://github.com/tanumay-deb/TS-MP4-converter/releases) page.
 
+## Unreleased
+- Fixed: "Audio tracks…" on several files at once could leave a file with no sound, or
+  the wrong language, when its tracks differed from the first file's. The choice now
+  goes only to files with the same tracks; the others stay as they were.
+- Fixed: the time left was far too short after changing "Parallel" during a batch. A
+  new Parallel setting applies to the next batch.
+- Fixed: without ffprobe (pip installs on Mac and Linux), "Audio tracks…" said every
+  file had no audio tracks.
+- Fixed: the app's windows showed a feather icon in the title bar and taskbar instead of
+  the app's own icon.
+
 ## v1.7.8
 - Fixed: "Remove" now works while converting, also when paused. Files that haven't
   started are skipped; a file that is converting is stopped (you're asked first).

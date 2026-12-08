@@ -2,6 +2,7 @@
 Stdlib only (no deps)."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -38,6 +39,16 @@ def is_newer(latest: str, current: str) -> bool:
     if a is None or b is None:
         return False
     return a > b
+
+
+def store_package() -> bool:
+    """Running as the Microsoft Store (MSIX) package: the Store installs the updates."""
+    try:
+        n = ctypes.c_uint32(0)
+        # Without a buffer this fails either way: 15700 = APPMODEL_ERROR_NO_PACKAGE.
+        return ctypes.windll.kernel32.GetCurrentPackageFullName(ctypes.byref(n), None) != 15700
+    except (AttributeError, OSError):       # not Windows, or a Windows without packages
+        return False
 
 
 def release_notes(version: str, changelog: str) -> list:

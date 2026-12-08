@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Microsoft Store (MSIX) package manifest. packaging\msix.ps1 fills in the version.
+     Identity Name / Publisher and PublisherDisplayName come from Partner Center (the
+     app's Product identity page), and DisplayName must be the reserved app name. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <Identity Name="Tanumaydeb.TS-Converter" Publisher="CN=BEE0E579-5392-4092-82C6-66339F2DB8BA"
+            Version="$VERSION$" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>TS-Converter</DisplayName>
+    <PublisherDisplayName>tanumay_deb</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="TSConverter" Executable="TSConverter.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="TS-Converter"
+        Description="Batch-convert TV recordings and other videos to MP4, MKV, MOV or WebM, or extract the audio."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
