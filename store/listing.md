@@ -68,6 +68,10 @@ extract audio
 2. `screenshots/2-audio-tracks.png`: Keep only the audio tracks you want, like one language of a TV recording.
 3. `screenshots/3-whats-new.png`: See what changed after every update.
 
+## Store logo
+
+`logo-300x300.png` (1:1 app tile icon).
+
 ## Privacy policy URL
 
 https://github.com/tanumay-deb/TS-MP4-converter/blob/main/PRIVACY.md

@@ -100,7 +100,7 @@ On Windows you can also just double-click `run.bat`.
 
 **Audio tracks**
 
-- Right-click → **Audio tracks…** keeps only the tracks you pick (e.g. one language of a TV recording); audio-only formats keep one track
+- Right-click → **Audio tracks…** keeps only the tracks you pick (e.g. one language of a TV recording). With several files selected, the choice goes to those with the same tracks as the first; audio-only formats keep one track
 
 **Comfort**
 

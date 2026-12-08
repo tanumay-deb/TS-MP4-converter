@@ -3,7 +3,7 @@
 All notable changes to this project. Releases are also published (with installers)
 on the [Releases](https://github.com/tanumay-deb/TS-MP4-converter/releases) page.
 
-## Unreleased
+## v1.7.9
 - Fixed: "Audio tracks…" on several files at once could leave a file with no sound, or
   the wrong language, when its tracks differed from the first file's. The choice now
   goes only to files with the same tracks; the others stay as they were.
