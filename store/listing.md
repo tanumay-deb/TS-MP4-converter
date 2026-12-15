@@ -89,14 +89,14 @@ Copyright (c) 2026 Deb
 
 This app is licensed under the MIT License: https://github.com/tanumay-deb/TS-MP4-converter/blob/main/LICENSE. It includes ffmpeg and ffprobe, which are licensed under the GPL v3; their source code is available from https://www.gyan.dev/ffmpeg/builds/.
 
-## Restricted capability: runFullTrust (why the app needs it)
+## Restricted capability: runFullTrust (why the app needs it) [500 characters]
 
-TS to MP4 Converter is a desktop (Win32) app packaged as MSIX. It runs the bundled ffmpeg to convert the video files the user picks, which needs full trust like any desktop app.
+TS-Converter is a desktop (Win32) app packaged as MSIX, so it needs full trust to run like any desktop app. It starts the bundled ffmpeg and ffprobe programs (included in the package) to convert and check the video files the user picks, reads them from any folder, and saves the results next to them or in a folder the user chooses. If the user turns it on, it can sleep or shut down the PC when a batch finishes. It uses no elevation, drivers or services.
 
 ## Age rating
 
 Fill in the questionnaire: no violence, no communication between users, no sharing of personal information or location, no purchases and no ads. It should come out as suitable for everyone.
 
-## Notes for certification
+## Notes for certification (Supplemental info → Additional Testing Information)
 
 No account or sign-in is needed. To test: start the app, drag any video file (for example an .mp4 or .ts) into the window and click Start. The converted file appears next to the original.

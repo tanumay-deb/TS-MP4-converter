@@ -13,9 +13,9 @@ Fast, free, and nothing else to install.
 [![License: MIT](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
 ![Runs on Windows, macOS and Linux](https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-64748b)
 
-### [⬇️ Download for Windows](https://github.com/tanumay-deb/TS-MP4-converter/releases/latest)
+<a href="https://apps.microsoft.com/detail/9P46DT0NLVWV?referrer=appbadge&mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft"></a>
 
-[What's new](CHANGELOG.md) · [Report a problem](https://github.com/tanumay-deb/TS-MP4-converter/issues) · [Send feedback](https://docs.google.com/forms/d/e/1FAIpQLSfWqDBaixb86yIZpCTIWi7qgdc51QH50MmLIRZjrljdROA5mQ/viewform)
+[Installer or portable zip](https://github.com/tanumay-deb/TS-MP4-converter/releases/latest) · [What's new](CHANGELOG.md) · [Report a problem](https://github.com/tanumay-deb/TS-MP4-converter/issues) · [Send feedback](https://docs.google.com/forms/d/e/1FAIpQLSfWqDBaixb86yIZpCTIWi7qgdc51QH50MmLIRZjrljdROA5mQ/viewform)
 
 <img src="assets/screenshot.png" alt="The app converting a batch of recordings: two done, two converting, three waiting, with the time left at the bottom" width="900">
 
@@ -32,22 +32,24 @@ Fast, free, and nothing else to install.
 
 ## 📥 Install
 
-### Windows installer (recommended)
+### Microsoft Store (recommended)
 
-1. Download **`TSConverter-<version>-setup.exe`** from the [latest release](https://github.com/tanumay-deb/TS-MP4-converter/releases/latest).
-2. Run it. It adds a Start Menu (and optional desktop) shortcut and an uninstaller.
-3. That's it: no Python, no ffmpeg. The app keeps itself up to date from then on.
-
-### winget
+Get **TS-Converter** from the [Microsoft Store](https://apps.microsoft.com/detail/9P46DT0NLVWV). Microsoft signs it, so Windows shows no warning, and the Store keeps it up to date. Or from a terminal:
 
 ```powershell
-winget install tsconverter
+winget install 9P46DT0NLVWV
 ```
 
+### Windows installer
+
+1. Download **`TSConverter-<version>-setup.exe`** from the [latest release](https://github.com/tanumay-deb/TS-MP4-converter/releases/latest).
+2. Run it. It adds a Start Menu (and optional desktop) shortcut and an uninstaller. The installer isn't signed yet, so Windows may say "Windows protected your PC": click **More info → Run anyway**.
+3. That's it: no Python, no ffmpeg. The app keeps itself up to date from then on.
+
 > [!NOTE]
-> **Coming soon:** the winget package is waiting for Microsoft's review
+> `winget install tsconverter`, which installs this version, is waiting for Microsoft's review
 > ([microsoft/winget-pkgs#484160](https://github.com/microsoft/winget-pkgs/pull/484160)).
-> Until it's approved, winget says it can't find the package, so use the installer above.
+> Until then, use the Store command above.
 
 ### Portable
 
@@ -107,7 +109,7 @@ On Windows you can also just double-click `run.bat`.
 - **Thumbnails** beside every file (**Show thumbnails**), a **Preview** of any file (right-click), and a **Thumbnail gallery** of the whole list (File menu)
 - **Conversion history** and **analytics**: success rate, output size, media processed, formats and encoders (File menu)
 - **Adjustable columns** (widths are remembered), **dark / light theme**, optional **system tray** (close to tray, conversions keep running, with a notification when done)
-- **Updates itself:** checks GitHub Releases (Help → **Check for updates**). Installed Windows copies download the new setup over HTTPS, install it and reopen; the portable and source versions open the download page. **What's new** shows once after each update (Help → **What's new** to reread)
+- **Updates itself:** checks GitHub Releases (Help → **Check for updates**). Installed Windows copies download the new setup over HTTPS, install it and reopen; the portable and source versions open the download page, and the Microsoft Store version updates through the Store. **What's new** shows once after each update (Help → **What's new** to reread)
 - **Send feedback** from the status bar or Help → **Send feedback…**: a short anonymous form with the app and Windows version filled in. Uninstalling opens it too, asking why
 - **Per-file logs** (right-click → **Open log**), in a `logs\` folder next to the app, or in `%TEMP%\TSConverter_logs` for the installed version
 - **Settings** are kept in `%APPDATA%\TSConverter\settings.json`
