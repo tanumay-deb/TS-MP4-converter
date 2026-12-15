@@ -37,8 +37,10 @@ Fast, free, and nothing else to install.
 Get **TS-Converter** from the [Microsoft Store](https://apps.microsoft.com/detail/9P46DT0NLVWV). Microsoft signs it, so Windows shows no warning, and the Store keeps it up to date. Or from a terminal:
 
 ```powershell
-winget install 9P46DT0NLVWV
+winget install TS-Converter
 ```
+
+If winget finds more than one app, use the Store ID: `winget install 9P46DT0NLVWV`.
 
 ### Windows installer
 
