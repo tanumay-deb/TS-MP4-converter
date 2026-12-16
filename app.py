@@ -2006,14 +2006,49 @@ def run_selftest() -> int:
     return 0
 
 
+# Named objects shared by the Store and installer versions; a run from source has its own.
+_ONE_COPY = "Local\\TSConverter" + ("" if getattr(sys, "frozen", False) else ".dev")
+
+
+def first_copy() -> bool:
+    """Windows: claim the single-copy mutex. If another copy holds it, ask that copy to come
+    to the front and return False. Other systems allow several copies."""
+    if os.name != "nt":
+        return True
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW(None, False, _ONE_COPY)        # never closed: held until this copy exits
+    if ctypes.get_last_error() != 183:              # ERROR_ALREADY_EXISTS
+        return True
+    ctypes.windll.user32.AllowSetForegroundWindow(-1)   # let the open copy take the focus
+    k32.SetEvent(k32.CreateEventW(None, False, False, _ONE_COPY + ".Show"))
+    return False
+
+
+def watch_for_second_copy(app):
+    """Bring the window to the front (also out of the tray) when the app is started again."""
+    if os.name != "nt":
+        return
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    event = k32.CreateEventW(None, False, False, _ONE_COPY + ".Show")
+
+    def poll():
+        if k32.WaitForSingleObject(event, 0) == 0:   # WAIT_OBJECT_0: another copy was started
+            app._show_from_tray()
+            app.root.focus_force()
+        app.root.after(500, poll)
+    poll()
+
+
 def main():
     if "--selftest" in sys.argv[1:]:
         sys.exit(run_selftest())
+    if not first_copy():
+        return                       # the open copy comes to the front instead
     if _HAS_DND:
         root = TkinterDnD.Tk()
     else:
         root = tk.Tk()
-    App(root)
+    watch_for_second_copy(App(root))
     root.mainloop()
 
 

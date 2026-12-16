@@ -3,6 +3,10 @@
 All notable changes to this project. Releases are also published (with installers)
 on the [Releases](https://github.com/tanumay-deb/TS-MP4-converter/releases) page.
 
+## Unreleased
+- Starting the app while it's already open brings the open window to the front (also
+  out of the tray) instead of opening a second copy.
+
 ## v1.7.9
 - Fixed: "Audio tracks…" on several files at once could leave a file with no sound, or
   the wrong language, when its tracks differed from the first file's. The choice now
