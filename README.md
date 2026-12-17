@@ -50,7 +50,7 @@ If winget finds more than one app, use the Store ID: `winget install 9P46DT0NLVW
 
 > [!NOTE]
 > `winget install tsconverter`, which installs this version, is waiting for Microsoft's review
-> ([microsoft/winget-pkgs#484160](https://github.com/microsoft/winget-pkgs/pull/484160)).
+> ([microsoft/winget-pkgs#508375](https://github.com/microsoft/winget-pkgs/pull/508375)).
 > Until then, use the Store command above.
 
 ### Portable
