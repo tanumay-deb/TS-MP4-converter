@@ -230,6 +230,20 @@ tests/                       # pytest suite
 
 </details>
 
+## 🔏 Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [tanumay-deb](https://github.com/tanumay-deb)
+- Approvers: [tanumay-deb](https://github.com/tanumay-deb)
+
+## 🔒 Privacy
+
+TS-Converter collects no data. The only thing it does online by itself is ask GitHub for
+the latest version at startup (turn this off with Help → Check for updates on startup).
+Anything else happens only when you ask: downloading an update, opening the feedback form
+or opening the Microsoft Store.
+
 ## 📄 License
 
 MIT (this project). The bundled ffmpeg/ffprobe are GPL; see "How it works" above.
