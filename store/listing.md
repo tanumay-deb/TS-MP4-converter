@@ -23,32 +23,46 @@ Convert TV recordings and other videos to MP4 in seconds. Free, with no ads, no 
 
 TS to MP4 Converter is made for big files and big batches. Drop in a whole folder of recordings and it converts them all, several at a time, while you do something else.
 
+Pick what you want in one click: a fast copy to MP4 with the same quality, a smaller MP4 in H.265 or AV1, an MP4 for phones (720p), or just the sound as MP3. Or choose everything yourself: format, codec, quality, resolution, or a size each file must fit in.
+
 Fast mode copies the video instead of re-encoding it: 100 to 500 times faster than playback, with nothing lost. Auto mode re-encodes the files that can't be copied, so broken recordings still convert, including .ts files with junk at the start. When it has to re-encode, it uses your NVIDIA, Intel or AMD graphics card.
 
-Keep only the audio you want, such as one language of a TV recording, or extract the sound to MP3, M4A, WAV, FLAC or Opus. It also converts to MKV, MOV and WebM, and reads .ts, .m2ts, .mts, .mkv, .mp4, .mov, .avi, .flv, .webm, .wmv, .m4v, .mpg and .mpeg files.
+Join a recording's parts (00001.ts, 00002.ts…) into one file, keep only the audio you want, such as one language of a TV recording, or extract the sound to MP3, M4A, WAV, FLAC or Opus. Point it at your recordings folder and it converts each new recording by itself.
 
 Everything happens on your PC: your videos are never uploaded, and there's no file size limit.
 
-Open source (MIT): https://github.com/tanumay-deb/TS-MP4-converter
+Common questions
+
+Will I lose quality? Not with "MP4, fast copy": the picture is copied, not re-encoded. Only files that can't be copied are re-encoded, at a quality you won't tell apart.
+
+Which choice gives the smallest files? "Smaller MP4 (H.265)" makes files about a third the size of a TV recording. "Smallest MP4 (AV1)" is smaller still, for newer devices.
+
+My recording is split into several files. Select them and choose "Join into one file".
+
+The converted file has no sound, or the wrong language. Right-click the file, choose "Audio tracks…" and pick the language you want.
+
+Is it really free? Yes. No ads, no subscription, no account, and it's open source (MIT): https://github.com/tanumay-deb/TS-MP4-converter
 
 ## Product features [up to 20, 200 characters each; Partner Center adds the bullets]
 
+One-click presets: fast copy to MP4, smaller MP4 (H.265 or AV1), MP4 for phones, MP3
 Fast mode copies the video instead of re-encoding it: 100–500× realtime, nothing lost
-Auto mode re-encodes when a copy fails, so broken recordings still convert
-Handles .ts files with junk at the start of the file
+Auto mode re-encodes when a copy fails, so broken recordings and .ts files with junk at the start still convert
+H.264, H.265 or AV1, with a quality level, a resolution, or a size each file must fit in
+Join a recording's parts into one file
 GPU acceleration (NVIDIA NVENC, Intel Quick Sync, AMD AMF), detected automatically
 Drop in files or whole folders, and convert up to 8 files at once
+Watch a folder: new recordings convert by themselves
+Open videos from Explorer with "Open with" or "Send to"
+Spots files you converted before, so nothing is converted twice
 Sort the list, drag files, or move them to the front, even while converting
-See the time left for the whole batch
+See the time left for the whole batch, also on the taskbar button
 Keep only the audio tracks you want, e.g. one language of a TV recording
 Outputs MP4, MKV, MOV or WebM, or audio only: MP3, M4A, WAV, FLAC, Opus
-Pause, resume or cancel any time, and retry failed files in one click
+Pause, resume or cancel any time, retry failed files in one click, and get warned when the drive is too full
 Every finished file is checked, so broken outputs are flagged
-Warns before starting when the converted files may not fit on the drive
-Sleep or shut down the PC when the batch is done
-Thumbnails, previews and a thumbnail gallery of your files
-Conversion history and statistics
-Light and dark theme
+Shows each file's size before and after, tells you when the batch is done, and can sleep or shut down the PC
+Light and dark theme (or follow Windows), full keyboard control and a text size setting
 Works offline: nothing is uploaded, and there's no size limit
 Open source (MIT), with no ads and no subscription
 
@@ -64,9 +78,14 @@ extract audio
 
 ## Screenshots [PNG, 1366 × 768 or larger] and captions [200 characters each]
 
-1. `screenshots/1-converting.png`: Convert a whole batch at once, and see the time left for all of it.
-2. `screenshots/2-audio-tracks.png`: Keep only the audio tracks you want, like one language of a TV recording.
-3. `screenshots/3-whats-new.png`: See what changed after every update.
+1. `screenshots/1-converting.png`: Convert a whole batch at once, see the time left for all of it and each file's size before and after.
+2. `screenshots/2-dark-h265.png`: Make files about a third the size with one click, on your graphics card. Dark theme included.
+3. `screenshots/3-audio-tracks.png`: Keep only the audio tracks you want, like one language of a TV recording.
+4. `screenshots/4-whats-new.png`: See what changed after every update.
+
+## Trailer [MP4, 1920 × 1080] and its thumbnail [PNG, 1920 × 1080]
+
+`trailer.mp4` with `trailer-thumbnail.png` (made by `make_trailer.py`): a batch of recordings shrunk with the H.265 preset, start to finish.
 
 ## Store logo
 
