@@ -2,6 +2,7 @@
 mutates a Job. Skipped where ffmpeg can't run."""
 import io
 import os
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -369,8 +370,10 @@ def test_resize_reencodes_even_in_auto_mode(tmp_path, monkeypatch):
         creationflags=CREATE_NO_WINDOW, check=True)
     r = _convert(src, tmp_path / "out", mode=Mode.AUTO, max_height=360)
     assert r.status == JobStatus.DONE and r.used_encoder == "libx264", r.error_full
-    from tsconverter.media.probe import probe
-    assert probe(r.out_path).height == 360
+    # The size from ffmpeg's own summary: CI has no ffprobe, and probe() needs it for sizes.
+    info = subprocess.run([FFMPEG_PATH, "-hide_banner", "-i", str(r.out_path)],
+                          capture_output=True, text=True, creationflags=CREATE_NO_WINDOW).stderr
+    assert re.search(r"Video: .*\b640x360\b", info), info
 
 
 def test_join_parts_into_one_file(tmp_path, monkeypatch):
