@@ -21,7 +21,6 @@ class UpdateInfo:
     version: str        # normalized, e.g. "1.6.0"
     tag: str            # raw tag, e.g. "v1.6.0"
     url: str            # release page
-    notes: str = ""
     setup_url: Optional[str] = None   # the *-setup.exe asset, if published
     setup_name: str = ""
     setup_size: int = 0
@@ -115,7 +114,6 @@ def check_for_update(current_version: str, timeout: float = 8.0) -> Optional[Upd
         tag=tag,
         url=str(data.get("html_url")
                 or f"https://github.com/tanumay-deb/TS-MP4-converter/releases/tag/{tag}"),
-        notes=str(data.get("body") or "")[:4000],
         setup_url=setup_url,
         setup_name=setup_name or "",
         setup_size=setup_size,

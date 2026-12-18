@@ -155,6 +155,7 @@ class Settings:
         "rating_asked": False,        # the one-time "rate it in the Store" question
         "watch_folder": "",           # Settings > Watch a folder: convert new videos there
         "watch_since": 0.0,           # only videos changed after this (time watching began)
+        "watch_handled": [],          # files there the watcher looked at: never again
     }
 
     def __init__(self):
@@ -367,6 +368,21 @@ def finished_recordings(folder, since, last_seen, now, quiet=20) -> tuple:
     return ready, seen
 
 
+def watch_pick(ready, seen, handled: set, known) -> list:
+    """The finished files (from finished_recordings) the folder watcher converts: each
+    one once, ever. handled: the files it looked at before, updated here; a file gone
+    from the folder is dropped, so the set stays as small as the folder. known(): paths
+    listed or converted before, read only for files new to the watcher."""
+    if seen:                   # an unreachable folder lists nothing: forget nothing then
+        handled &= {os.path.normcase(p) for p in seen}
+    fresh = [p for p in ready if os.path.normcase(p) not in handled]
+    if not fresh:
+        return []
+    handled |= {os.path.normcase(p) for p in fresh}
+    old = known()
+    return [p for p in fresh if os.path.normcase(p) not in old]
+
+
 def left_alone(job, ext, retry_failed=True) -> bool:
     """Start skips these: done; converted before into this same kind of file (ext); and
     failed ones when the folder watcher starts the batch (they would only fail again)."""
@@ -488,7 +504,7 @@ class App:
         self._refresh_button_state()
         self.root.after(2000, self._follow_windows_settings)
         self._watch_seen: dict = {}
-        self._watch_added: set = set()
+        self._watch_handled = set(self.settings.get("watch_handled") or ())
         self._watch_busy = False
         self.root.after(3000, self._watch_tick)
         # Before the restore-queue prompt (200ms) so that modal lands on top, not under it.
@@ -1165,19 +1181,23 @@ class App:
         if folder != self.settings.get("watch_folder"):     # stopped or changed meanwhile
             return
         self._watch_seen = seen
-        if not ready:
-            return
-        # Not again: what's listed, was converted (its outputs too), or this watch added
-        # already (and the user may have removed since).
-        known = {os.path.normcase(str(p)) for j in self.jobs
-                 for p in (*j.sources(), j.out_path) if p}
-        known |= {os.path.normcase(x) for e in self.history.all()
-                  for x in (e.out, e.src if e.result == "Done" else "") if x}
-        new = [p for p in ready if os.path.normcase(p) not in known | self._watch_added]
-        self._watch_added |= {os.path.normcase(p) for p in new}
+        before = set(self._watch_handled)
+        new = watch_pick(ready, seen, self._watch_handled, self._known_paths)
+        # Saved, not taken from the history: that can be cleared, and keeps 500 entries,
+        # and our outputs land in this folder too (were converted again after a restart).
+        if self._watch_handled != before:
+            self.settings.set("watch_handled", sorted(self._watch_handled))
+            self.settings.save()
         if new:
             self._add_paths(new)
             self._watch_start()
+
+    def _known_paths(self) -> set:
+        """What's listed (with outputs), and what the history says was converted."""
+        known = {os.path.normcase(str(p)) for j in self.jobs
+                 for p in (*j.sources(), j.out_path) if p}
+        return known | {os.path.normcase(x) for e in self.history.all()
+                        for x in (e.out, e.src if e.result == "Done" else "") if x}
 
     def _watch_start(self):
         self._watch_waiting = self.is_running
@@ -1695,6 +1715,10 @@ class App:
         def tick(n):
             if not win.winfo_exists():
                 return                           # cancelled
+            if self.is_running:                  # new files came in (the folder watcher)
+                win.destroy()
+                self.when_done_var.set(action)   # so: after those
+                return
             if n <= 0:
                 win.destroy()
                 power_action(action)
@@ -2406,11 +2430,23 @@ class App:
         job = self.job_by_iid.get(sel[0])
         if not job:
             return
+        # In the background: a sleeping network drive takes up to 30 s to answer.
+        self.root.config(cursor="watch")
+
+        def show(job, report):
+            self.root.config(cursor="")
+            self._show_text_dialog(_("Inspect — {name}").format(name=job.src.name),
+                                   report or "(could not read the file)", mono=True)
+        self._in_background([job], lambda j: self._inspect_report(j.src), show)
+
+    @staticmethod
+    def _inspect_report(src) -> str:
+        """What ffmpeg says about the file, and what its first bytes look like."""
         from converter import FFMPEG_PATH, CREATE_NO_WINDOW, ts_input_opts
-        skip = ts_input_opts(job.src)       # junk-header .ts: read it the way conversion does
+        skip = ts_input_opts(src)           # junk-header .ts: read it the way conversion does
         try:
             proc = subprocess.run(
-                [FFMPEG_PATH, "-hide_banner", *skip, "-i", str(job.src)],
+                [FFMPEG_PATH, "-hide_banner", *skip, "-i", str(src)],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 creationflags=CREATE_NO_WINDOW, timeout=30,
             )
@@ -2420,12 +2456,12 @@ class App:
 
         magic = ""
         try:
-            with open(job.src, "rb") as fp:
+            with open(src, "rb") as fp:
                 head = fp.read(16)
             hex_p = " ".join(f"{b:02x}" for b in head)
             ascii_p = "".join(chr(b) if 32 <= b < 127 else "." for b in head)
             magic = f"\n\n--- First 16 bytes ---\nhex:   {hex_p}\nascii: {ascii_p}\n"
-            ext = job.src.suffix.lower()
+            ext = src.suffix.lower()
             if skip:
                 magic += (f"MPEG-TS after {skip[1]} bytes of junk header. "
                           "Conversion skips the junk automatically.\n")
@@ -2444,9 +2480,7 @@ class App:
                 magic += "Unknown signature.\n"
         except OSError as e:
             magic = f"\n\n(could not read file head: {e})\n"
-
-        self._show_text_dialog(_("Inspect — {name}").format(name=job.src.name), info + magic,
-                               mono=True)
+        return info + magic
 
     def _show_text_dialog(self, title, text, mono=False):
         win = tk.Toplevel(self.root)

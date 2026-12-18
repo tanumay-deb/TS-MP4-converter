@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -488,10 +489,14 @@ class Converter:
     @staticmethod
     def _join_input(ctx) -> list:
         """Input args reading the parts one after another. MPEG-TS parts are joined byte
-        for byte (the concat protocol), as recorders split one stream into them; other
-        containers go through the concat demuxer, which needs the same codecs in each."""
+        for byte (the concat protocol), as recorders split one stream into them, each
+        without its junk header (the subfile protocol); other containers go through the
+        concat demuxer, which needs the same codecs in each."""
         if all(p.suffix.lower() in (".ts", ".m2ts", ".mts") for p in ctx.parts):
-            return ["-i", "concat:" + "|".join(str(p) for p in ctx.parts)]
+            skips = [detect_ts_offset(p) if p.suffix.lower() == ".ts" else 0 for p in ctx.parts]
+            urls = [f"subfile,,start,{n},end,0,,:{p}" if n else str(p)
+                    for p, n in zip(ctx.parts, skips)]
+            return [*(["-f", "mpegts"] if any(skips) else []), "-i", "concat:" + "|".join(urls)]
         lines = "".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in ctx.parts)
         listing = Path(tempfile.gettempdir()) / f"tsconverter-join-{os.getpid()}-{id(ctx)}.txt"
         listing.write_text(lines, encoding="utf-8")
@@ -559,7 +564,10 @@ class Converter:
         stop_watcher = threading.Event()
         stalled_event = threading.Event()
         line_q: queue.Queue = queue.Queue()
-        stderr_buf: list[str] = []
+        # Only the end: a damaged recording prints a line per broken frame (100,000s in
+        # hours of bad reception), kept in memory, the log and the error window.
+        stderr_buf: deque = deque(maxlen=2000)
+        stderr_count = [0]
         last_line_at = [time.time()]      # when ffmpeg last printed a progress line
 
         def kill_proc():
@@ -624,6 +632,7 @@ class Converter:
             try:
                 for line in proc.stderr:
                     stderr_buf.append(line)
+                    stderr_count[0] += 1
             except Exception:
                 pass
 
@@ -684,9 +693,13 @@ class Converter:
             err_t.join(timeout=1)
 
         ctx.log_lines.append(f"Exit code: {proc.returncode}")
-        if stderr_buf:
+        err_lines = list(stderr_buf)      # a copy: a reader still running can't change it
+        dropped = stderr_count[0] - len(err_lines)
+        if err_lines:
             ctx.log_lines.append("--- ffmpeg stderr ---")
-            for raw in stderr_buf:
+            if dropped > 0:
+                ctx.log_lines.append(f"({dropped} earlier lines left out)")
+            for raw in err_lines:
                 stripped = raw.rstrip()
                 if stripped:
                     ctx.log_lines.append(stripped)
@@ -701,7 +714,7 @@ class Converter:
                 f"Re-encode mode will handle it."
             )
         if proc.returncode != 0:
-            err_full = "".join(stderr_buf).strip()
+            err_full = "".join(err_lines).strip()
             if "no space left on device" in err_full.lower():
                 raise _DiskFull(
                     f"Not enough free space in {ctx.out_dir}",

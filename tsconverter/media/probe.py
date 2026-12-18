@@ -21,13 +21,8 @@ _AUDIO_STREAM_RE = re.compile(r"Stream #\d+:(\d+)(?:\[\w+\])?(?:\(([^)]+)\))?: A
 @dataclass
 class MediaInfo:
     duration: float = 0.0          # seconds; 0.0 if unknown
-    format_name: str = ""
     has_video: bool = False        # excludes attached cover-art "video" streams
     has_audio: bool = False
-    vcodec: Optional[str] = None
-    acodec: Optional[str] = None
-    width: int = 0
-    height: int = 0
     ok: bool = False               # container parsed and at least one A/V stream
     source: str = "none"           # "ffprobe" | "ffmpeg-fallback" | "none"
 
@@ -93,7 +88,6 @@ def _probe_ffprobe(src, skip_bytes: int) -> Optional[MediaInfo]:
 
     info = MediaInfo(source="ffprobe")
     fmt = data.get("format") or {}
-    info.format_name = fmt.get("format_name", "") or ""
     try:
         info.duration = float(fmt.get("duration") or 0.0)
     except (TypeError, ValueError):
@@ -105,17 +99,13 @@ def _probe_ffprobe(src, skip_bytes: int) -> Optional[MediaInfo]:
             if (st.get("disposition") or {}).get("attached_pic"):
                 continue  # cover art, not real video
             info.has_video = True
-            info.vcodec = st.get("codec_name")
-            info.width = int(st.get("width") or 0)
-            info.height = int(st.get("height") or 0)
             if not info.duration:
                 try:
                     info.duration = float(st.get("duration") or 0.0)
                 except (TypeError, ValueError):
                     pass
-        elif ctype == "audio" and not info.has_audio:
+        elif ctype == "audio":
             info.has_audio = True
-            info.acodec = st.get("codec_name")
 
     info.ok = info.has_video or info.has_audio
     return info

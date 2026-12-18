@@ -4,6 +4,7 @@ import io
 import os
 import re
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -379,7 +380,9 @@ def test_resize_reencodes_even_in_auto_mode(tmp_path, monkeypatch):
 def test_join_parts_into_one_file(tmp_path, monkeypatch):
     """Recorders split long recordings into parts; joined, the output holds them all."""
     monkeypatch.setattr(c, "get_logs_dir", lambda: tmp_path)
-    for ext in (".ts", ".mkv"):           # TS: joined byte for byte; others: concat demuxer
+    junk = b"\x89PNG\r\n\x1a\n" + b"\0" * 62       # a fake header some recorders write
+    # TS: joined byte for byte, each part's junk header left out; others: concat demuxer
+    for i, (ext, head) in enumerate(((".ts", b""), (".ts", junk), (".mkv", b""))):
         parts = []
         for n in (1, 2):
             parts.append(tmp_path / f"rec part {n}'s{ext}")   # a quote: escaped in the list
@@ -389,11 +392,24 @@ def test_join_parts_into_one_file(tmp_path, monkeypatch):
                  "-f", "lavfi", "-i", f"sine=frequency=440:duration={n}",
                  "-c:v", "libx264", "-c:a", "aac", "-shortest", str(parts[-1])],
                 creationflags=CREATE_NO_WINDOW, check=True)
-        r = _convert(parts[0], tmp_path / f"out{ext}", mode=Mode.AUTO, parts=tuple(parts))
+            parts[-1].write_bytes(head + parts[-1].read_bytes())
+        r = _convert(parts[0], tmp_path / f"out{i}", mode=Mode.AUTO, parts=tuple(parts))
         assert r.status == JobStatus.DONE, r.error_full
         assert r.out_path.name == "rec part 1's (joined).mp4"
         assert 2.6 < c.probe_duration(r.out_path) < 3.4, ext          # 1 s + 2 s
         assert not list(Path(c.tempfile.gettempdir()).glob(f"tsconverter-join-{os.getpid()}-*"))
+
+
+def test_only_the_end_of_a_long_error_output_is_kept(tmp_path):
+    """A damaged recording prints a line per broken frame, 100,000s of them."""
+    noisy = [sys.executable, "-c", "import sys\nfor i in range(2500): "
+             "print('bad frame', i, file=sys.stderr)\nsys.exit(1)"]
+    ctx = c._Ctx(ConversionRequest(src=tmp_path / "rec.ts", out_dir=tmp_path))
+    with pytest.raises(c.ConversionError) as e:
+        c.Converter()._run(noisy, ctx, lambda: None, threading.Event(), stage="Remuxing")
+    assert "(500 earlier lines left out)" in ctx.log_lines
+    assert ctx.log_lines[-1] == "bad frame 2499" == e.value.short
+    assert e.value.full.splitlines() == [f"bad frame {i}" for i in range(500, 2500)]
 
 
 def test_fit_to_size_counts_every_kept_audio_track(tmp_path, monkeypatch):

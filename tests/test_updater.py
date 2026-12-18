@@ -82,7 +82,7 @@ def test_check_for_update_returns_info_when_newer(monkeypatch):
     info = u.check_for_update("1.4")
     assert info is not None
     assert info.tag == "v2.0.0" and info.version == "2.0.0"
-    assert info.url == "https://example/r" and info.notes == "notes"
+    assert info.url == "https://example/r"
 
 
 def test_check_for_update_none_when_same_version(monkeypatch):

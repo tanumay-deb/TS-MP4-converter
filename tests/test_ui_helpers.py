@@ -119,6 +119,23 @@ def test_watch_takes_new_recordings_once_they_stop_growing(tmp_path):
     assert str(new) in ready
 
 
+def test_watch_converts_each_file_once_even_after_the_history_is_cleared():
+    import os
+    rec, out, gone = "tv/news.ts", "tv/news.mp4", "tv/deleted.ts"
+    key = os.path.normcase
+    seen = {rec: (10, 0), out: (20, 0)}
+    handled = {key(gone)}
+    # Our output (listed, or in the history) is left alone; the new recording converted.
+    assert app.watch_pick([rec, out], seen, handled, lambda: {key(out)}) == [rec]
+    assert handled == {key(rec), key(out)}                  # a deleted file: forgotten
+    # After a restart (the set is saved) neither comes back, and the history isn't read.
+    assert app.watch_pick([rec, out], seen, set(handled),
+                          lambda: pytest.fail("read the history")) == []
+    # A folder that can't be read lists nothing: nothing is forgotten then.
+    kept = set(handled)
+    assert app.watch_pick([], {}, kept, set) == [] and kept == handled
+
+
 def test_start_leaves_alone_done_same_format_and_failed_when_watching(tmp_path):
     from tsconverter.models import Job
     job = lambda status, out=None: Job(src=tmp_path / "a.ts", out_dir=tmp_path,  # noqa: E731

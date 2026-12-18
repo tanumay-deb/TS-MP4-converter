@@ -27,6 +27,9 @@ on the [Releases](https://github.com/tanumay-deb/TS-MP4-converter/releases) page
   cut off in a narrow window.
 - Starting the app while it's already open brings the open window to the front (also
   out of the tray) instead of opening a second copy.
+- Inspect no longer freezes the window while a slow or sleeping drive answers.
+- A badly damaged recording no longer fills memory and its log with ffmpeg's error lines:
+  the last 2,000 are kept.
 
 ## v1.7.9
 - Fixed: "Audio tracks…" on several files at once could leave a file with no sound, or
