@@ -58,6 +58,7 @@ def test_options_wrap_onto_another_line_when_narrow():
         root = tk.Tk()
     except tk.TclError:
         pytest.skip("no display")
+    row = None
     try:
         row = app.WrapRow(root)
         row.pack(fill="x")
@@ -71,6 +72,11 @@ def test_options_wrap_onto_another_line_when_narrow():
         assert [len(r) for r in row._layout] == [2, 1]
     finally:
         root.destroy()
+        # Free Tk's objects here, on the main thread: garbage-collected later on a worker
+        # thread (the engine tests run conversions in threads), Tcl aborted the process.
+        del root, row
+        import gc
+        gc.collect()
 
 
 def test_presets_match_their_own_settings_and_nothing_else():
@@ -88,21 +94,40 @@ def test_presets_match_their_own_settings_and_nothing_else():
 
 def test_watch_takes_new_recordings_once_they_stop_growing(tmp_path):
     import os
-    old, new, part = tmp_path / "old.ts", tmp_path / "news.ts", tmp_path / "news.part.mp4"
-    for f in (old, new, part):
+    import time
+    old = tmp_path / "old.ts"
+    old.write_bytes(b"x" * 10)                       # there before watching began
+    st = os.stat(old)
+    since = max(st.st_mtime, getattr(st, "st_birthtime", st.st_ctime)) + 0.01
+    time.sleep(0.05)
+    new, part, copied = tmp_path / "news.ts", tmp_path / "news.part.mp4", tmp_path / "copied.ts"
+    for f in (new, part, copied):
         f.write_bytes(b"x" * 10)
-    os.utime(old, (1000, 1000))                       # there before watching began
-    since = os.path.getmtime(new) - 1
+    os.utime(copied, (1000, 1000))                   # a copy keeps its old modified time
     now = os.path.getmtime(new) + 60
     ready, seen = app.finished_recordings(tmp_path, since, {}, now)
-    assert ready == [] and set(seen) == {str(new)}   # first sight: wait a scan; no old, no .part
+    assert ready == [] and set(seen) == {str(new), str(copied)}   # wait a scan; no old, no .part
     ready, seen = app.finished_recordings(tmp_path, since, seen, now)
-    assert ready == [str(new)]                       # same size and time: done recording
+    assert sorted(ready) == sorted([str(new), str(copied)])       # unchanged: done recording
     new.write_bytes(b"x" * 20)                       # still growing
     later = os.path.getmtime(new) + 60
     ready, seen = app.finished_recordings(tmp_path, since, seen, later)
-    assert ready == []
+    assert str(new) not in ready
     ready, _ = app.finished_recordings(tmp_path, since, seen, os.path.getmtime(new) + 5)
-    assert ready == []                               # unchanged, but only for 5 s
+    assert str(new) not in ready                     # unchanged, but only for 5 s
     ready, _ = app.finished_recordings(tmp_path, since, seen, later)
-    assert ready == [str(new)]
+    assert str(new) in ready
+
+
+def test_start_leaves_alone_done_same_format_and_failed_when_watching(tmp_path):
+    from tsconverter.models import Job
+    job = lambda status, out=None: Job(src=tmp_path / "a.ts", out_dir=tmp_path,  # noqa: E731
+                                       status=status, out_path=out)
+    assert app.left_alone(job("Done"), ".mp4")
+    before = job(app.CONVERTED_BEFORE, tmp_path / "a.mp4")
+    assert app.left_alone(before, ".mp4")
+    assert not app.left_alone(before, ".mp3")          # now wanted as MP3: convert it
+    assert not app.left_alone(job(app.CONVERTED_BEFORE), ".mp4")   # output unknown
+    assert not app.left_alone(job("Failed"), ".mp4")   # Start retries failed files...
+    assert app.left_alone(job("Failed"), ".mp4", retry_failed=False)  # ...the watcher doesn't
+    assert not app.left_alone(job("Queued"), ".mp4", retry_failed=False)

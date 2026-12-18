@@ -22,6 +22,7 @@ from tsconverter.media.ffmpeg import (  # noqa: F401  (re-exported)
 from tsconverter.media import procctl
 from tsconverter.media.handlers import VideoOptions, get_handler
 from tsconverter.media.hwaccel import CPU_ENCODERS
+from tsconverter.media.probe import audio_tracks as source_audio_tracks
 from tsconverter.media.probe import detect_ts_offset, probe as probe_media
 from tsconverter.models import (  # noqa: F401  (re-exported for compatibility)
     CancelledError,
@@ -510,9 +511,12 @@ class Converter:
         ctx.actually_used = "remux"
 
     def _reencode(self, ctx, on_update, cancel_event, handler, prefer_hw=None):
+        tracks = len(ctx.audio_tracks or ())
+        if not tracks and ctx.quality.startswith("size:"):   # none picked: every one is kept
+            tracks = len(source_audio_tracks(ctx.src))
         video = VideoOptions(codec=ctx.video_codec, quality=ctx.quality,
                              max_height=ctx.max_height, duration=ctx.duration,
-                             audio_tracks=len(ctx.audio_tracks or ()) or 1)
+                             audio_tracks=tracks or 1)
         out_args, used = handler.reencode_out_args(
             self.prefer_hw if prefer_hw is None else prefer_hw, video)
         cmd = (self._input_cmd(ctx) + _pick_audio(out_args, ctx.audio_tracks)

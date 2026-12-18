@@ -70,6 +70,3 @@ def best_encoder(codec: str = "h264", prefer_hw: bool = True) -> str:
             return hw[0]
     return CPU_ENCODERS.get(codec, "libx264")
 
-
-def best_h264_encoder(prefer_hw: bool = True) -> str:
-    return best_encoder("h264", prefer_hw)

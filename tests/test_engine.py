@@ -394,3 +394,18 @@ def test_join_parts_into_one_file(tmp_path, monkeypatch):
         assert r.out_path.name == "rec part 1's (joined).mp4"
         assert 2.6 < c.probe_duration(r.out_path) < 3.4, ext          # 1 s + 2 s
         assert not list(Path(c.tempfile.gettempdir()).glob(f"tsconverter-join-{os.getpid()}-*"))
+
+
+def test_fit_to_size_counts_every_kept_audio_track(tmp_path, monkeypatch):
+    """No tracks picked keeps them all: each one's bitrate comes off the size budget."""
+    cmds = []
+    monkeypatch.setattr(c, "source_audio_tracks", lambda src: [{}, {}])
+    monkeypatch.setattr(c.Converter, "_run", lambda self, cmd, *a, **k: cmds.append(cmd))
+    src = tmp_path / "rec.ts"
+    src.write_bytes(b"\0" * 1000)
+    ctx = c._Ctx(ConversionRequest(src=src, out_dir=tmp_path, quality="size:700",
+                                   duration=3600.0))
+    ctx.out_path = tmp_path / "rec.part.mp4"
+    c.Converter(prefer_hw=False)._reencode(ctx, None, threading.Event(), H.get_handler("mp4"))
+    two = H.VideoOptions(quality="size:700", duration=3600.0, audio_tracks=2).video_kbps()
+    assert cmds[0][cmds[0].index("-b:v") + 1] == f"{two}k"

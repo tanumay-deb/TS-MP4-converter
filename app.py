@@ -358,12 +358,22 @@ def finished_recordings(folder, since, last_seen, now, quiet=20) -> tuple:
             st = os.stat(p)
         except OSError:
             continue
-        if st.st_mtime < since:
+        # Copying keeps a file's old modified time, but gives it a new creation time.
+        if max(st.st_mtime, getattr(st, "st_birthtime", st.st_ctime)) < since:
             continue
         seen[p] = (st.st_size, st.st_mtime)
         if last_seen.get(p) == seen[p] and now - st.st_mtime >= quiet:
             ready.append(p)
     return ready, seen
+
+
+def left_alone(job, ext, retry_failed=True) -> bool:
+    """Start skips these: done; converted before into this same kind of file (ext); and
+    failed ones when the folder watcher starts the batch (they would only fail again)."""
+    return (job.status == "Done"
+            or (job.status == CONVERTED_BEFORE and job.out_path is not None
+                and job.out_path.suffix.lower() == ext)
+            or (job.status == "Failed" and not retry_failed))
 
 
 def move_picked(items, picked, step) -> list:
@@ -1155,6 +1165,8 @@ class App:
         if folder != self.settings.get("watch_folder"):     # stopped or changed meanwhile
             return
         self._watch_seen = seen
+        if not ready:
+            return
         # Not again: what's listed, was converted (its outputs too), or this watch added
         # already (and the user may have removed since).
         known = {os.path.normcase(str(p)) for j in self.jobs
@@ -1170,7 +1182,7 @@ class App:
     def _watch_start(self):
         self._watch_waiting = self.is_running
         if not self.is_running and any(j.status == "Queued" for j in self.jobs):
-            self.start()
+            self.start(retry_failed=False)
 
     def join_selected(self):
         """Join the selected files, in list order, into one output: recorders split long
@@ -1455,7 +1467,7 @@ class App:
     def _selected_conflict(self) -> ConflictPolicy:
         return ConflictPolicy(self.conflict_var.get())
 
-    def start(self):
+    def start(self, retry_failed=True):
         if self.is_running or not self.jobs:
             return
 
@@ -1466,12 +1478,13 @@ class App:
         if REGISTRY[out_format].kind == "video" and (max_height or quality.startswith("size:")):
             mode = Mode.REENCODE        # as the engine does: a copy can't resize or shrink
         output_val = self.output_var.get()
+        ext = REGISTRY[out_format].ext
 
         def out_dir(j):
             return j.src.parent if output_val == SAME_AS_SOURCE else Path(output_val)
 
         if REGISTRY[out_format].kind == "video":       # audio outputs are far smaller
-            todo = [j for j in self.jobs if j.status not in FINISHED]
+            todo = [j for j in self.jobs if not left_alone(j, ext, retry_failed)]
             short = space_shortfall((out_dir(j), j.file_size) for j in todo)
             if short and not messagebox.askyesno(_("Not enough free space?"), "\n".join(
                     _("{folder}: about {needed} needed, {free} free").format(
@@ -1480,7 +1493,7 @@ class App:
                     + _("The converted files may not fit. Start anyway?"), icon="warning"):
                 return
         for j in self.jobs:
-            if j.status in FINISHED:
+            if left_alone(j, ext, retry_failed):
                 continue
             j.mode = mode
             j.conflict = conflict
@@ -1511,7 +1524,7 @@ class App:
         self._batch = []
         self._show_progress(0)
 
-        pending = [j for j in self.jobs if j.status not in FINISHED]
+        pending = [j for j in self.jobs if not left_alone(j, ext, retry_failed)]
         self._batch = pending
         # The batch keeps this many workers; a new Parallel setting applies to the next one.
         self._workers = int(self.settings.get("concurrency") or 2)
@@ -1859,7 +1872,8 @@ class App:
         job.out_size = size if result.status.value == "Done" else 0    # the row shows it
         self.history.add(history.HistoryEntry(
             timestamp=time.strftime("%Y-%m-%d %H:%M:%S"),
-            src=str(job.src),
+            # Not the first part's own path: that part alone was never converted.
+            src=str(job.src) + (" (joined)" if job.parts else ""),
             out=out,
             result=result.status.value,
             encoder=result.used_encoder,
