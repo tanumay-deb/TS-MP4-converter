@@ -1,4 +1,4 @@
-"""Honest H.264 hardware-encoder detection.
+"""Honest hardware-encoder detection (H.264, H.265, AV1).
 
 The old approach grepped `ffmpeg -encoders` for a name and assumed it worked.
 But the bundled (imageio-ffmpeg / PyPI) ffmpeg is frequently built WITHOUT the
@@ -10,20 +10,28 @@ from __future__ import annotations
 
 import platform
 import subprocess
-from typing import List, Optional
+import threading
+from typing import Dict, List
 
 from .ffmpeg import CREATE_NO_WINDOW, FFMPEG_PATH
 
-# Platform-appropriate candidates, best-first. macOS videotoolbox was previously
-# missing entirely.
+# Platform-appropriate candidates per codec, best-first. macOS videotoolbox was
+# previously missing entirely.
 _CANDIDATES = {
-    "Windows": ["h264_nvenc", "h264_qsv", "h264_amf"],
-    "Darwin": ["h264_videotoolbox"],
-    # No h264_vaapi: it needs -vaapi_device + hwupload, so this plain test never passes.
-    "Linux": ["h264_nvenc", "h264_qsv"],
+    # No av1_amf: its quality scale (0-255) differs from the others'; AMD gets SVT-AV1.
+    "Windows": {"h264": ["h264_nvenc", "h264_qsv", "h264_amf"],
+                "hevc": ["hevc_nvenc", "hevc_qsv", "hevc_amf"],
+                "av1": ["av1_nvenc", "av1_qsv"]},
+    "Darwin": {"h264": ["h264_videotoolbox"], "hevc": ["hevc_videotoolbox"]},
+    # No *_vaapi: they need -vaapi_device + hwupload, so this plain test never passes.
+    "Linux": {"h264": ["h264_nvenc", "h264_qsv"], "hevc": ["hevc_nvenc", "hevc_qsv"],
+              "av1": ["av1_nvenc", "av1_qsv"]},
 }
+# The CPU encoder for each codec, used when no GPU one works.
+CPU_ENCODERS = {"h264": "libx264", "hevc": "libx265", "av1": "libsvtav1"}
 
-_WORKING_CACHE: Optional[List[str]] = None
+_WORKING_CACHE: Dict[str, List[str]] = {}       # codec -> working GPU encoders
+_DETECT_LOCK = threading.Lock()                 # parallel jobs: test each encoder once
 
 
 def _encoder_runs(encoder: str) -> bool:
@@ -44,20 +52,24 @@ def _encoder_runs(encoder: str) -> bool:
     return proc.returncode == 0
 
 
-def working_hw_encoders(force: bool = False) -> List[str]:
-    """H.264 hardware encoders that genuinely work with the resolved ffmpeg."""
-    global _WORKING_CACHE
-    if _WORKING_CACHE is not None and not force:
-        return _WORKING_CACHE
-    candidates = _CANDIDATES.get(platform.system(), [])
-    _WORKING_CACHE = [c for c in candidates if _encoder_runs(c)]
-    return _WORKING_CACHE
+def working_hw_encoders(force: bool = False, codec: str = "h264") -> List[str]:
+    """Hardware encoders for codec ("h264", "hevc", "av1") that genuinely work with the
+    resolved ffmpeg. Tested once per codec, when first needed."""
+    with _DETECT_LOCK:
+        if codec not in _WORKING_CACHE or force:
+            candidates = _CANDIDATES.get(platform.system(), {}).get(codec, [])
+            _WORKING_CACHE[codec] = [c for c in candidates if _encoder_runs(c)]
+        return _WORKING_CACHE[codec]
+
+
+def best_encoder(codec: str = "h264", prefer_hw: bool = True) -> str:
+    """The fastest working encoder for codec, or its CPU encoder when no GPU one works."""
+    if prefer_hw:
+        hw = working_hw_encoders(codec=codec)
+        if hw:
+            return hw[0]
+    return CPU_ENCODERS.get(codec, "libx264")
 
 
 def best_h264_encoder(prefer_hw: bool = True) -> str:
-    """Pick the fastest working encoder, or libx264 when no HW is usable."""
-    if prefer_hw:
-        hw = working_hw_encoders()
-        if hw:
-            return hw[0]
-    return "libx264"
+    return best_encoder("h264", prefer_hw)

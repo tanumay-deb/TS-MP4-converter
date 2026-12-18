@@ -104,7 +104,7 @@ class QueueController:
         lock = threading.Lock()
         running, overlapped = set(), set()   # ids of jobs converting now / alongside another
         retry_alone: List[Job] = []
-        sources = frozenset(j.src for j in pending)
+        sources = frozenset(src for j in pending for src in j.sources())
 
         def update_overall():
             with lock:
@@ -175,14 +175,18 @@ class QueueController:
             elif result.status == JobStatus.DONE:
                 with lock:
                     counts["done"] += 1
-                if (self._should_delete()
-                        and job.out_path and job.out_path.exists()
-                        and job.out_path.resolve() != job.src.resolve()):
-                    try:
-                        job.src.unlink()
-                        job.stage = "Source deleted"
-                    except OSError:
-                        pass
+                if self._should_delete() and job.out_path and job.out_path.exists():
+                    out = job.out_path.resolve()
+                    gone = 0
+                    for src in job.sources():          # a joined file's parts, all of them
+                        if src.resolve() != out:
+                            try:
+                                src.unlink()
+                                gone += 1
+                            except OSError:
+                                pass
+                    if gone:
+                        job.stage = "Source deleted" if gone == 1 else f"{gone} sources deleted"
             elif result.status == JobStatus.CANCELLED:
                 with lock:
                     counts["removed" if id(job) in self._removed else "cancel"] += 1

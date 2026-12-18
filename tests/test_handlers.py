@@ -28,7 +28,7 @@ def test_mkv_remux_has_no_faststart():
 
 
 def test_video_reencode_uses_selected_h264_encoder(monkeypatch):
-    monkeypatch.setattr(H, "best_h264_encoder", lambda prefer_hw=True: "libx264")
+    monkeypatch.setattr(H, "best_encoder", lambda codec="h264", prefer_hw=True: "libx264")
     args, used = H.get_handler("mp4").reencode_out_args(prefer_hw=False)
     assert used == "libx264"
     assert "-c:v" in args and "libx264" in args and "aac" in args
@@ -65,3 +65,46 @@ def test_m4a_remux_copies_aac_and_reencodes_to_aac():
 def test_wav_uses_pcm():
     args, used = H.get_handler("wav").reencode_out_args(prefer_hw=False)
     assert used == "pcm_s16le" and "-vn" in args
+
+
+def test_reencode_defaults_are_unchanged(monkeypatch):
+    """Balanced H.264 is what every encoder did before Quality and codecs existed."""
+    for enc, tail in (("libx264", ["-preset", "veryfast", "-crf", "23"]),
+                      ("h264_nvenc", ["-preset", "p4", "-cq", "23", "-rc", "vbr"]),
+                      ("h264_qsv", ["-preset", "veryfast", "-global_quality", "23"]),
+                      ("h264_amf", ["-quality", "balanced", "-rc", "cqp", "-qp_i", "23",
+                                    "-qp_p", "23"])):
+        monkeypatch.setattr(H, "best_encoder", lambda codec="h264", prefer_hw=True, e=enc: e)
+        args, used = H.get_handler("mp4").reencode_out_args(prefer_hw=True)
+        assert used == enc
+        assert args[args.index("-c:v"):args.index("-c:v") + 4 + len(tail)] == \
+            ["-c:v", enc, "-pix_fmt", "yuv420p", *tail]
+
+
+def test_hevc_and_av1_reencodes(monkeypatch):
+    cpu = {"h264": "libx264", "hevc": "libx265", "av1": "libsvtav1"}
+    monkeypatch.setattr(H, "best_encoder", lambda codec="h264", prefer_hw=True: cpu[codec])
+    hevc = H.VideoOptions(codec="hevc", quality="small")
+    args, used = H.get_handler("mp4").reencode_out_args(False, hevc)
+    assert used == "libx265" and args[args.index("-crf") + 1] == "29"
+    assert args[args.index("-tag:v") + 1] == "hvc1"           # plays on Apple / Films & TV
+    args, used = H.get_handler("mkv").reencode_out_args(False, hevc)
+    assert used == "libx265" and "-tag:v" not in args
+    av1 = H.VideoOptions(codec="av1")
+    assert H.get_handler("mp4").reencode_out_args(False, av1)[1] == "libsvtav1"
+    assert H.get_handler("mov").reencode_out_args(False, av1)[1] == "libx265"   # no AV1 in MOV
+    assert H.get_handler("webm").reencode_out_args(False, av1)[1] == "libsvtav1"
+    assert H.get_handler("webm").reencode_out_args(False, hevc)[1] == "libvpx-vp9"
+
+
+def test_fit_to_size_and_resize(monkeypatch):
+    monkeypatch.setattr(H, "best_encoder", lambda codec="h264", prefer_hw=True: "libx264")
+    # 700 MB over an hour: ~1550 kbit/s in all (5% kept free), 1357 for the picture
+    # after one AAC track.
+    opts = H.VideoOptions(quality="size:700", duration=3600, max_height=720)
+    assert opts.video_kbps() == 1357
+    args, _ = H.get_handler("mp4").reencode_out_args(False, opts)
+    assert args[args.index("-b:v") + 1] == "1357k" and "-crf" not in args
+    assert "min(720,ih)" in args[args.index("-vf") + 1]
+    # Length unknown: no bitrate to aim for, so the Balanced quality instead.
+    assert H.VideoOptions(quality="size:700").video_kbps() == 0

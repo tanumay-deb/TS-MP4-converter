@@ -13,6 +13,8 @@ if os.path.exists(_ICON):
     datas += [(_ICON, 'assets')]
 # Help > What's new (and the post-update popup) reads this version's section.
 datas += [(os.path.join(SPECPATH, 'CHANGELOG.md'), '.')]
+# Interface translations (Settings > Language), read from beside the i18n module.
+datas += [(os.path.join(SPECPATH, 'tsconverter', 'locales'), os.path.join('tsconverter', 'locales'))]
 # Bundle the shared ffmpeg + ffprobe executables (build.ps1 fetches them) as
 # binaries, at the bundle root. PyInstaller analyses each exe and pulls in its
 # av*.dll dependencies once — adding the DLLs ourselves would duplicate them.

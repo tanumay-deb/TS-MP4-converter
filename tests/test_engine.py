@@ -1,6 +1,7 @@
 """End-to-end engine tests: convert() returns a ConversionResult and never
 mutates a Job. Skipped where ffmpeg can't run."""
 import io
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -177,8 +178,8 @@ def test_disk_full_fails_clearly_without_retries_or_leftovers(tmp_path, monkeypa
             pass
 
     monkeypatch.setattr(c.subprocess, "Popen", FullDiskFfmpeg)
-    monkeypatch.setattr(H, "best_h264_encoder",
-                        lambda prefer_hw=True: "h264_fakehw" if prefer_hw else "libx264")
+    monkeypatch.setattr(H, "best_encoder",
+                        lambda codec="h264", prefer_hw=True: "h264_fakehw" if prefer_hw else "libx264")
     src = tmp_path / "clip.ts"
     src.write_bytes(b"\0" * 1000)
     for mode in (Mode.AUTO, Mode.REENCODE):
@@ -335,8 +336,8 @@ def test_overwrite_never_replaces_the_source(tmp_path, monkeypatch):
 
 def test_failed_gpu_encode_retries_on_cpu(tmp_path, monkeypatch):
     monkeypatch.setattr(c, "get_logs_dir", lambda: tmp_path)
-    monkeypatch.setattr(H, "best_h264_encoder",
-                        lambda prefer_hw=True: "h264_fakehw" if prefer_hw else "libx264")
+    monkeypatch.setattr(H, "best_encoder",
+                        lambda codec="h264", prefer_hw=True: "h264_fakehw" if prefer_hw else "libx264")
     src = tmp_path / "clip.mkv"
     _make_clip(src)
     r = _convert(src, tmp_path / "out", mode=Mode.REENCODE, prefer_hw=True)
@@ -355,3 +356,38 @@ def test_convert_missing_source_fails_gracefully(tmp_path, monkeypatch):
     assert result.status == JobStatus.FAILED
     assert result.error
     assert result.out_path is None or not result.out_path.exists()
+
+
+def test_resize_reencodes_even_in_auto_mode(tmp_path, monkeypatch):
+    """A copy can't resize: Auto would have copied and ignored the 720p choice."""
+    monkeypatch.setattr(c, "get_logs_dir", lambda: tmp_path)
+    src = tmp_path / "clip.mkv"
+    subprocess.run(
+        [FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
+         "-f", "lavfi", "-i", "testsrc=duration=1:size=1280x720:rate=10",
+         "-c:v", "libx264", str(src)],
+        creationflags=CREATE_NO_WINDOW, check=True)
+    r = _convert(src, tmp_path / "out", mode=Mode.AUTO, max_height=360)
+    assert r.status == JobStatus.DONE and r.used_encoder == "libx264", r.error_full
+    from tsconverter.media.probe import probe
+    assert probe(r.out_path).height == 360
+
+
+def test_join_parts_into_one_file(tmp_path, monkeypatch):
+    """Recorders split long recordings into parts; joined, the output holds them all."""
+    monkeypatch.setattr(c, "get_logs_dir", lambda: tmp_path)
+    for ext in (".ts", ".mkv"):           # TS: joined byte for byte; others: concat demuxer
+        parts = []
+        for n in (1, 2):
+            parts.append(tmp_path / f"rec part {n}'s{ext}")   # a quote: escaped in the list
+            subprocess.run(
+                [FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
+                 "-f", "lavfi", "-i", f"testsrc=duration={n}:size=128x96:rate=10",
+                 "-f", "lavfi", "-i", f"sine=frequency=440:duration={n}",
+                 "-c:v", "libx264", "-c:a", "aac", "-shortest", str(parts[-1])],
+                creationflags=CREATE_NO_WINDOW, check=True)
+        r = _convert(parts[0], tmp_path / f"out{ext}", mode=Mode.AUTO, parts=tuple(parts))
+        assert r.status == JobStatus.DONE, r.error_full
+        assert r.out_path.name == "rec part 1's (joined).mp4"
+        assert 2.6 < c.probe_duration(r.out_path) < 3.4, ext          # 1 s + 2 s
+        assert not list(Path(c.tempfile.gettempdir()).glob(f"tsconverter-join-{os.getpid()}-*"))

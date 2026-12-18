@@ -16,3 +16,9 @@ def test_pyproject_lists_every_package():
     on_disk = {".".join(p.parent.relative_to(ROOT).parts)
                for p in (ROOT / "tsconverter").rglob("__init__.py")}
     assert on_disk <= listed, f"add to pyproject.toml packages: {sorted(on_disk - listed)}"
+
+
+def test_translations_ship_in_the_package_and_the_build():
+    cfg = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "locales/*.json" in cfg["tool"]["setuptools"]["package-data"]["tsconverter"]
+    assert "'locales'" in (ROOT / "TSConverter.spec").read_text(encoding="utf-8")

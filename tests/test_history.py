@@ -46,3 +46,20 @@ def test_load_tolerates_garbage_file(tmp_path):
 def test_from_dict_ignores_unknown_and_missing_keys():
     e = HistoryEntry.from_dict({"src": "a.ts", "bogus": 1})
     assert e.src == "a.ts" and e.result == "" and e.duration == 0.0
+
+
+def test_converted_before_finds_the_newest_done_unless_the_file_changed(tmp_path):
+    import os
+    import time
+    from tsconverter.history import HistoryEntry, converted_before, done_index
+    src = tmp_path / "news.ts"
+    src.write_bytes(b"x")
+    old = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + 60))
+    same = str(src).upper() if os.name == "nt" else str(src)       # Windows paths: any case
+    entries = [HistoryEntry(timestamp=old, src=same, out="news.mp4", result="Done"),
+               HistoryEntry(timestamp=old, src=str(tmp_path / "other.ts"), result="Failed")]
+    index = done_index(entries)
+    mtime = os.path.getmtime(src)
+    assert converted_before(index, str(src), mtime).out == "news.mp4"
+    assert converted_before(index, str(tmp_path / "other.ts"), mtime) is None   # only Done counts
+    assert converted_before(index, str(src), mtime + 3600) is None     # re-recorded since

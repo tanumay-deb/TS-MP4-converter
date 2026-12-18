@@ -6,7 +6,9 @@ thread. Schema-tolerant on load so an old/partial file never crashes the app.
 from __future__ import annotations
 
 import json
+import os
 import threading
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -70,3 +72,29 @@ class HistoryStore:
             write_json(self.path, {"version": 1, "entries": entries})
         except OSError:
             pass
+
+
+def _key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def done_index(entries: List[HistoryEntry]) -> dict:
+    """Source path -> its newest successful conversion (entries are newest first)."""
+    index = {}
+    for e in entries:
+        if e.result == "Done" and e.src:
+            index.setdefault(_key(e.src), e)
+    return index
+
+
+def converted_before(index: dict, path: str, mtime: float) -> Optional[HistoryEntry]:
+    """The conversion of this file in done_index, unless the file changed after it (a new
+    recording under an old name is a new file)."""
+    e = index.get(_key(path))
+    if e is None:
+        return None
+    try:
+        when = time.mktime(time.strptime(e.timestamp, "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+    return e if when >= mtime else None

@@ -17,7 +17,7 @@ Fast, free, and nothing else to install.
 
 [Installer or portable zip](https://github.com/tanumay-deb/TS-MP4-converter/releases/latest) · [What's new](CHANGELOG.md) · [Report a problem](https://github.com/tanumay-deb/TS-MP4-converter/issues) · [Send feedback](https://docs.google.com/forms/d/e/1FAIpQLSfWqDBaixb86yIZpCTIWi7qgdc51QH50MmLIRZjrljdROA5mQ/viewform)
 
-<img src="assets/screenshot.png" alt="The app converting a batch of recordings: two done, two converting, three waiting, with the time left at the bottom" width="900">
+<img src="assets/screenshot.png" alt="The app converting a batch of recordings: two done with their new sizes, two converting, five waiting, with the time left at the bottom" width="900">
 
 </div>
 
@@ -81,9 +81,12 @@ On Windows you can also just double-click `run.bat`.
 
 **Converting**
 
+- **Presets** in **Convert to**: a fast copy to MP4 (same quality), a smaller MP4 (H.265), an MP4 for phones (720p), the smallest MP4 (AV1) or MP3. **Custom…** shows every choice below
 - **Inputs:** `.ts`, `.m2ts`, `.mts`, `.mkv`, `.mp4`, `.mov`, `.avi`, `.flv`, `.webm`, `.wmv`, `.m4v`, `.mpg`, `.mpeg`
 - **Outputs:** MP4, MKV, MOV or WebM, or audio only: MP3, M4A, WAV, FLAC or Opus (the **Format** dropdown)
 - **Three modes:** Fast (copy only), Auto (copy, re-encode if needed) or Re-encode
+- **Re-encoding:** H.264, H.265 or AV1, five quality levels or a size each file must fit in, and an optional resolution (1080p, 720p, 480p)
+- **Join** a recording's parts (00001.ts, 00002.ts…) into one file: select them, then Convert → **Join** (Ctrl+J)
 - **GPU acceleration**, auto-detected: NVENC / Quick Sync / AMF
 - **Broken sources:** Auto re-encodes when a copy stalls or fails
 - **Junk-prefixed `.ts` files** (e.g. a 1×1 PNG glued in front of the real stream) are detected and converted anyway
@@ -91,12 +94,15 @@ On Windows you can also just double-click `run.bat`.
 
 **Managing a batch**
 
-- **Drag and drop** files or whole folders, or use **Add files** / **Add folder** (searches subfolders)
+- **Drag and drop** files or whole folders, or use **Add files** / **Add folder** (searches subfolders), or Explorer's **Open with** / **Send to**
+- **Watch a folder** (Settings): new recordings there convert by themselves
+- **Converted before:** files the history says you converted already are marked and skipped (**Convert again** redoes one)
 - **Parallel conversion**, 1–8 files at once
 - **Sort** by clicking a column header, **drag to reorder**, or right-click → **Convert next**. Files convert in list order, even when you change it mid-batch
 - **Remove files mid-batch**, also while paused
 - **Pause / Resume** (running files are suspended, waiting ones held), **Cancel** any time (partial files are cleaned up), **Retry failed** in one click
-- **Per-file stats:** length (as soon as a file is added), progress, speed and time left. The bottom bar shows the number of files, their total size and length, and the time left for the whole batch
+- **Per-file stats:** length (as soon as a file is added), progress, speed, time left, and the size after converting ("1.2 GB (-74%)"). The bottom bar shows the number of files, their total size and length, and the time left for the whole batch; the taskbar button and the window title show the progress
+- **When a batch is done:** a notification when you're in another app, a sound when you're not
 - **Free-space check** before starting
 - **When conversions finish:** sleep or shut down the PC (Settings menu), with a minute to cancel
 - **Crash-safe queue:** unfinished files come back on the next launch
@@ -110,7 +116,9 @@ On Windows you can also just double-click `run.bat`.
 
 - **Thumbnails** beside every file (**Show thumbnails**), a **Preview** of any file (right-click), and a **Thumbnail gallery** of the whole list (File menu)
 - **Conversion history** and **analytics**: success rate, output size, media processed, formats and encoders (File menu)
-- **Adjustable columns** (widths are remembered), **dark / light theme**, optional **system tray** (close to tray, conversions keep running, with a notification when done)
+- **Adjustable columns** (widths are remembered), **dark / light theme** (or the same as Windows), optional **system tray** (close to tray, conversions keep running, with a notification when done)
+- **Languages:** English, German, Spanish, Hindi and Portuguese (Settings → Language; it follows Windows by default). The translations are machine-made: corrections are welcome in `tsconverter/locales/`
+- **Keyboard and reading:** every action works from the keyboard (Shift+F10 or the Menu key opens the right-click menu, Alt+Up/Down moves files, Ctrl+Enter starts, Ctrl+P pauses; the menus list the rest), a **Text size** setting, colours readable in both themes, and sharp text on scaled screens
 - **Updates itself:** checks GitHub Releases (Help → **Check for updates**). Installed Windows copies download the new setup over HTTPS, install it and reopen; the portable and source versions open the download page, and the Microsoft Store version updates through the Store. **What's new** shows once after each update (Help → **What's new** to reread)
 - **Send feedback** from the status bar or Help → **Send feedback…**: a short anonymous form with the app and Windows version filled in. Uninstalling opens it too, asking why
 - **Per-file logs** (right-click → **Open log**), in a `logs\` folder next to the app, or in `%TEMP%\TSConverter_logs` for the installed version

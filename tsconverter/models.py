@@ -66,6 +66,10 @@ class ConversionRequest:
     queued_sources: frozenset = frozenset()   # the batch's sources: Overwrite never replaces one
     audio_tracks: Optional[tuple] = None      # audio stream numbers to keep; None = all (video)
                                               # or the first (audio-only formats)
+    video_codec: str = "h264"      # re-encodes: "h264" | "hevc" | "av1" (handlers.CODECS)
+    quality: str = "balanced"      # re-encodes: a handlers.LEVELS name or "size:<MB>"
+    max_height: int = 0            # re-encodes: limit on the shorter side; 0 keeps the size
+    parts: tuple = ()              # "Join into one file": every part in order (src = the first)
 
 
 @dataclass
@@ -114,6 +118,7 @@ class Job:
     duration: float = 0.0
     file_size: int = 0
     out_path: Optional[Path] = None
+    out_size: int = 0              # the output's size once done, for "Done · 1.2 GB (-74%)"
 
     status: str = "Queued"
     stage: str = ""
@@ -132,13 +137,23 @@ class Job:
     log_path: Optional[Path] = None
     verify_message: Optional[str] = None
     audio_tracks: Optional[tuple] = None     # picked in "Audio tracks…"; None = default
+    video_codec: str = "h264"                # see ConversionRequest
+    quality: str = "balanced"
+    max_height: int = 0
+    parts: tuple = ()                        # joined parts, in order; () = just src
 
     def to_request(self) -> ConversionRequest:
         return ConversionRequest(
             src=self.src, out_dir=self.out_dir, mode=self.mode,
             conflict=self.conflict, duration=self.duration,
             out_format=self.out_format, audio_tracks=self.audio_tracks,
+            video_codec=self.video_codec, quality=self.quality, max_height=self.max_height,
+            parts=self.parts,
         )
+
+    def sources(self) -> tuple:
+        """Every file this job reads: its parts, or just src."""
+        return self.parts or (self.src,)
 
     def apply_progress(self, ev: ProgressEvent) -> None:
         self.stage = ev.stage

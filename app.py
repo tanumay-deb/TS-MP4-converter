@@ -6,6 +6,7 @@ import ctypes
 import heapq
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,26 @@ from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Optional
 
-from tsconverter import feedback, history, storage, tray, updater
+from tsconverter import feedback, history, i18n, storage, tray, updater, winui
+from tsconverter.i18n import _
+
+
+def N_(text: str) -> str:
+    """Marks English text that _() translates where it is shown (tests/test_i18n.py)."""
+    return text
+
+
+# Texts the engine and the job model write in English, translated where they are shown.
+ENGINE_TEXTS = (
+    N_("Queued"), N_("Running"), N_("Paused"), N_("Done"), N_("Failed"), N_("Cancelled"),
+    N_("Skipped"), N_("Probing"), N_("Remuxing"), N_("Re-encoding (CPU)"),
+    N_("Re-encoding (remux failed, retrying)"), N_("Verifying output"), N_("Finishing…"),
+    N_("Waiting to retry alone (drive was full)"), N_("Source deleted"),
+    N_("Fast (remux only)"), N_("Auto (remux, re-encode if needed)"),
+    N_("Re-encode (most compatible)"),
+    N_("MP4"), N_("MKV"), N_("MOV"), N_("WebM"), N_("MP3 (audio)"), N_("M4A / AAC (audio)"),
+    N_("WAV (audio)"), N_("FLAC (audio)"), N_("Opus (audio)"), N_("(same folder as source)"),
+)
 from tsconverter.media import thumbnail
 from tsconverter.media.handlers import REGISTRY
 from tsconverter.queue import QueueController
@@ -50,7 +70,50 @@ except ImportError:
 
 APP_NAME = "TS to MP4 Converter"
 APP_VERSION = "1.7.9"
-SAME_AS_SOURCE = "(same folder as source)"
+SAME_AS_SOURCE = "(same folder as source)"      # a settings value; shown through _()
+
+# Status and note colours per theme. Each reaches 4.5:1 against its theme's background
+# ("bg", sv_ttk's), the WCAG AA minimum for text; tests/test_palette.py checks them.
+PALETTE = {
+    "light": {"bg": "#fafafa", "text": "#1c1c1c", "failed": "#b00020", "done": "#0a7d29",
+              "cancelled": "#996600", "running": "#0a4d9e", "muted": "#666666"},
+    "dark": {"bg": "#1c1c1c", "text": "#fafafa", "failed": "#ff7b72", "done": "#56d364",
+             "cancelled": "#e3b341", "running": "#79b8ff", "muted": "#a0a0a0"},
+}
+TEXT_SIZES = (100, 125, 150, 200)       # Settings > Text size, besides "Same as Windows"
+
+# "Convert to:" presets: id -> (label, mode, format, codec, quality, max height). The one
+# shown is whichever matches the settings; none does: "Custom…", which shows every choice.
+PRESETS = {
+    "fast-mp4": (N_("MP4, fast copy (same quality)"), Mode.AUTO, "mp4", "h264", "balanced", 0),
+    "small-mp4": (N_("Smaller MP4 (H.265)"), Mode.REENCODE, "mp4", "hevc", "balanced", 0),
+    "phone-mp4": (N_("MP4 for phones (720p)"), Mode.REENCODE, "mp4", "h264", "balanced", 720),
+    "av1-mp4": (N_("Smallest MP4 (AV1, newer devices)"), Mode.REENCODE, "mp4", "av1", "balanced", 0),
+    "mp3": (N_("MP3, audio only"), Mode.AUTO, "mp3", "h264", "balanced", 0),
+}
+CUSTOM = N_("Custom…")
+# A file the history says was converted already (since its last change): Start skips it
+# until "Convert again".
+CONVERTED_BEFORE = "Converted before"
+FINISHED = ("Done", CONVERTED_BEFORE)       # statuses Start leaves alone
+CODEC_LABELS = {"h264": N_("H.264 (plays everywhere)"), "hevc": N_("H.265 (smaller files)"),
+                "av1": N_("AV1 (smallest, newer devices)")}
+QUALITY_LABELS = {"best": N_("Best"), "high": N_("High"), "balanced": N_("Balanced"), "small": N_("Small"),
+                  "smallest": N_("Smallest")}
+FIT_TO_SIZE = N_("Fit to size…")
+HEIGHT_LABELS = {0: N_("Original"), 1080: N_("1080p"), 720: N_("720p"), 480: N_("480p")}
+
+
+def matching_preset(mode, fmt, codec, quality, max_height) -> str:
+    """The preset these settings are, or "custom". An audio preset is just its format."""
+    for pid, (_label, p_mode, p_fmt, p_codec, p_quality, p_height) in PRESETS.items():
+        if REGISTRY[p_fmt].kind == "audio":
+            if fmt == p_fmt:
+                return pid
+        elif (mode, fmt, codec, quality, max_height) == (p_mode, p_fmt, p_codec, p_quality,
+                                                         p_height):
+            return pid
+    return "custom"
 
 
 def get_config_dir() -> Path:
@@ -70,11 +133,16 @@ class Settings:
         "output_dir": SAME_AS_SOURCE,
         "mode": Mode.AUTO.value,
         "out_format": "mp4",
+        "video_codec": "h264",        # re-encodes: handlers.CODECS
+        "quality": "balanced",        # re-encodes: handlers.LEVELS, or "size:<MB>"
+        "max_height": 0,              # re-encodes: shorter-side limit, 0 = keep
         "conflict": ConflictPolicy.RENAME.value,
         "prefer_hw": True,
         "concurrency": 2,
-        "theme": "light",
-        "geometry": "880x600",
+        "theme": "system",            # "system" follows Windows; or "light" / "dark"
+        "text_size": "system",        # "system" follows Windows; or a TEXT_SIZES percentage
+        "language": "system",         # "system" follows Windows; or an i18n.LANGUAGES code
+        "geometry": "880x600",        # in pixels at 100% screen scaling
         "delete_source_after_success": False,
         "delete_source_warned": False,
         "check_updates": True,
@@ -84,6 +152,9 @@ class Settings:
         "show_thumbs": False,
         "last_seen_version": "",
         "eta_rates": {},              # mode -> bytes/s of the last batch, for the first ETA
+        "rating_asked": False,        # the one-time "rate it in the Store" question
+        "watch_folder": "",           # Settings > Watch a folder: convert new videos there
+        "watch_since": 0.0,           # only videos changed after this (time watching began)
     }
 
     def __init__(self):
@@ -127,6 +198,28 @@ def fmt_duration(seconds: float) -> str:
     h, s = divmod(s, 3600)
     m, s = divmod(s, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def size_change(before: int, after: int) -> str:
+    """" · 1.2 GB (-74%)": a converted file's size and how it compares with the source."""
+    if after <= 0:
+        return ""
+    change = f" ({(after - before) / before:+.0%})" if before > 0 else ""
+    return f" · {fmt_size(after)}" + ("" if change == " (+0%)" or change == " (-0%)" else change)
+
+
+_STAGES = [(re.compile(r"Re-encoding \(GPU: (.+)\)$"), N_("Re-encoding (GPU: {encoder})")),
+           (re.compile(r"Encoding audio \((.+)\)$"), N_("Encoding audio ({encoder})")),
+           (re.compile(r"(\d+) sources deleted$"), N_("{n} sources deleted"))]
+
+
+def stage_text(stage: str) -> str:
+    """A job's stage, which the engine writes in English, in the interface language."""
+    for pattern, template in _STAGES:
+        m = pattern.match(stage)
+        if m:
+            return _(template).replace("{encoder}", m.group(1)).replace("{n}", m.group(1))
+    return _(stage)
 
 
 def fmt_eta(seconds: float) -> str:
@@ -252,6 +345,37 @@ def same_audio_tracks(jobs, langs) -> list:
     return [j for j in jobs if [t["lang"] for t in audio_tracks(j.src)] == langs]
 
 
+def finished_recordings(folder, since, last_seen, now, quiet=20) -> tuple:
+    """Videos in folder (and below) that are new since `since` and done being written:
+    same size and time as at the previous scan, untouched for `quiet` seconds. Returns
+    (ready paths, this scan's {path: (size, mtime)} for the next call). Our own
+    in-progress outputs ("name.part.mp4") never count."""
+    seen, ready = {}, []
+    for p in find_videos([folder]):
+        if ".part." in os.path.basename(p):
+            continue
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if st.st_mtime < since:
+            continue
+        seen[p] = (st.st_size, st.st_mtime)
+        if last_seen.get(p) == seen[p] and now - st.st_mtime >= quiet:
+            ready.append(p)
+    return ready, seen
+
+
+def move_picked(items, picked, step) -> list:
+    """items with each picked one moved one place up (step -1) or down (+1); picked ones
+    side by side move as a block, and one already at the end stays."""
+    items = list(items) if step < 0 else list(items)[::-1]
+    for i in range(1, len(items)):        # a picked item swaps past an unpicked neighbour
+        if picked(items[i]) and not picked(items[i - 1]):
+            items[i - 1], items[i] = items[i], items[i - 1]
+    return items if step < 0 else items[::-1]
+
+
 SUPPORTED_EXTS = (".ts", ".m2ts", ".mts", ".mkv", ".mp4", ".mov", ".avi",
                   ".flv", ".webm", ".wmv", ".m4v", ".mpg", ".mpeg")
 
@@ -261,7 +385,7 @@ def find_videos(paths) -> list:
     found = []
     for p in paths:
         if os.path.isdir(p):
-            for root, _, files in os.walk(p):
+            for root, _dirs, files in os.walk(p):
                 found += [os.path.join(root, f) for f in files
                           if f.lower().endswith(SUPPORTED_EXTS)]
         elif p.lower().endswith(SUPPORTED_EXTS) and os.path.isfile(p):
@@ -269,10 +393,56 @@ def find_videos(paths) -> list:
     return found
 
 
+class WrapRow(ttk.Frame):
+    """Groups of controls side by side, wrapping onto another line when the window is too
+    narrow (big text sizes, small screens), so no control is cut off."""
+
+    def __init__(self, master, **kw):
+        super().__init__(master, **kw)
+        self._groups, self._rows, self._layout, self._hidden = [], [], None, set()
+        self.bind("<Configure>", self._reflow)
+
+    def group(self) -> ttk.Frame:
+        g = ttk.Frame(self)
+        self._groups.append(g)
+        self.after_idle(self._reflow)
+        return g
+
+    def show(self, group, visible: bool):
+        (self._hidden.discard if visible else self._hidden.add)(group)
+        self._layout = None
+        self._reflow()
+
+    def _reflow(self, _event=None):
+        width, x, layout = max(self.winfo_width(), 1), 0, [[]]
+        for g in (g for g in self._groups if g not in self._hidden):
+            w = g.winfo_reqwidth() + 16
+            if layout[-1] and x + w > width:
+                layout.append([])
+                x = 0
+            layout[-1].append(g)
+            x += w
+        if layout == self._layout:           # a re-pack fires <Configure> again
+            return
+        self._layout = layout
+        while len(self._rows) < len(layout):
+            self._rows.append(ttk.Frame(self))
+        for g in self._groups:
+            g.pack_forget()
+        for row, groups in zip(self._rows, layout + [[]] * len(self._rows)):
+            row.pack_forget()
+            if groups:
+                row.pack(fill="x", pady=1)
+                for g in groups:
+                    g.pack(in_=row, side="left", padx=(0, 16))
+                    g.lift(row)              # made before the rows: else drawn under them
+
+
 class App:
     def __init__(self, root):
         self.root = root
         self.settings = Settings()
+        i18n.set_language(self.settings.get("language"))
         self.jobs: list[Job] = []
         self.job_by_iid: dict[str, Job] = {}
         self._dirty_rows: set[str] = set()      # iids needing a redraw
@@ -292,6 +462,8 @@ class App:
             should_delete_source=lambda: bool(self.settings.get("delete_source_after_success")),
         )
         self.tray: Optional[tray.Tray] = None
+        self._note_tray: Optional[tray.Tray] = None     # brief icon for a done notification
+        self._taskbar: Optional[winui.TaskbarProgress] = None
         self._tray_quit = False
         self._hidden = False
         self._drag_iid: Optional[str] = None
@@ -301,8 +473,14 @@ class App:
 
         self._setup_window()
         self._build_ui()
+        self._apply_theme()
         self._enable_dnd()
         self._refresh_button_state()
+        self.root.after(2000, self._follow_windows_settings)
+        self._watch_seen: dict = {}
+        self._watch_added: set = set()
+        self._watch_busy = False
+        self.root.after(3000, self._watch_tick)
         # Before the restore-queue prompt (200ms) so that modal lands on top, not under it.
         self.root.after(100, lambda: self.show_whats_new(auto=True))
         self.root.after(200, self._load_queue_if_exists)
@@ -317,27 +495,123 @@ class App:
         ico = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "assets" / "icon.ico"
         if os.name == "nt" and ico.exists():
             self.root.iconbitmap(default=str(ico))
+        # The theme first: sv_ttk creates its fonts when it loads, and the text size
+        # scales them.
+        self._theme = self._wanted_theme()
+        if _HAS_SVTTK:
+            try:
+                sv_ttk.set_theme(self._theme)
+            except Exception:
+                pass
+        # Sizes in this file are pixels at 100% screen scaling. The app is DPI aware (see
+        # main), so _px() scales them to the screen and to Settings > Text size.
+        self._dpi = self.root.winfo_fpixels("1i") / 96
+        self._base_fonts = {n: tkfont.nametofont(n, root=self.root).cget("size")
+                            for n in tkfont.names(self.root) if n.startswith(("Tk", "SunValley"))}
+        self._scale = self._dpi
+        self._apply_text_size()
+        self._THUMB_W, self._THUMB_H = round(80 * self._dpi), round(45 * self._dpi)
         # Size only: a saved position on an unplugged monitor opened the window off-screen.
         size = str(self.settings.get("geometry")).split("+")[0].split("-")[0]
+        default = "x".join(str(self._px(int(v))) for v in Settings.DEFAULTS["geometry"].split("x"))
         try:
-            w, h = (int(v) for v in size.split("x"))
+            w, h = (round(int(v) * self._dpi) for v in size.split("x"))
             # Saved while maximized (or on a bigger monitor): restoring that size hid the
             # bottom bar under the taskbar. Maximize instead; Windows fits it to the screen.
             big = w > self.root.winfo_screenwidth() - 160 or h > self.root.winfo_screenheight() - 160
-            self.root.geometry(Settings.DEFAULTS["geometry"] if big else size)
+            self.root.geometry(default if big else f"{w}x{h}")
             if big:
                 self.root.state("zoomed")
         except (ValueError, tk.TclError):   # hand-edited settings.json; X11 has no "zoomed"
-            self.root.geometry(Settings.DEFAULTS["geometry"])
-        self.root.minsize(720, 460)
+            self.root.geometry(default)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Map>", self._on_map, add="+")
+        self.root.bind_class("Toplevel", "<Map>", self._on_map, add="+")
 
+    def _px(self, n) -> int:
+        """n pixels at 100% screen scaling and text size, in pixels on this screen."""
+        return round(n * self._scale)
+
+    def _on_map(self, event):
+        """Title bars follow the theme: the main window and every dialog, when shown."""
+        if isinstance(event.widget, (tk.Tk, tk.Toplevel)):
+            winui.set_dark_title_bar(event.widget, self._theme == "dark")
+
+    def _wanted_theme(self) -> str:
+        theme = self.settings.get("theme")
+        if not _HAS_SVTTK:                  # Tk's own theme is light only
+            return "light"
+        if theme == "system":
+            return winui.windows_theme() or "light"
+        return "dark" if theme == "dark" else "light"
+
+    def _apply_theme(self):
+        """Switch to the wanted theme, then redo what ttk keeps per theme (row heights, the
+        muted style) and the colours we set ourselves."""
+        self._theme = self._wanted_theme()
         if _HAS_SVTTK:
             try:
-                theme = self.settings.get("theme")
-                sv_ttk.set_theme("dark" if theme == "dark" else "light")
+                sv_ttk.set_theme(self._theme)
             except Exception:
                 pass
+        pal = PALETTE[self._theme]
+        ttk.Style().configure("Muted.TLabel", foreground=pal["muted"])
+        for tag in ("failed", "done", "cancelled", "running"):
+            self.tree.tag_configure(tag, foreground=pal[tag])
+        self._apply_thumbs_mode()           # sets the row height too
+        for w in [self.root] + [c for c in self.root.winfo_children()
+                                if isinstance(c, tk.Toplevel)]:
+            winui.set_dark_title_bar(w, self._theme == "dark")
+
+    def _apply_text_size(self):
+        """Fonts at Settings > Text size ("Same as Windows" follows Windows' text size).
+        sv_ttk's fonts are in pixels, so they also scale with the screen; Tk's are in
+        points, which Tk scales itself."""
+        size = self.settings.get("text_size")
+        text = size / 100 if size in TEXT_SIZES else winui.windows_text_scale()
+        old, self._text_scale = self._scale, text
+        self._scale = self._dpi * text
+        for name, base in self._base_fonts.items():
+            try:
+                tkfont.nametofont(name, root=self.root).configure(
+                    size=round(base * (self._dpi if base < 0 else 1) * text) or base)
+            except tk.TclError:
+                pass
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        self.root.minsize(min(self._px(720), sw - 80), min(self._px(460), sh - 80))
+        if hasattr(self, "tree") and self._scale != old:     # a change: resize to match
+            for c in self.tree["columns"]:
+                for opt in ("width", "minwidth"):
+                    self.tree.column(c, **{opt: round(self.tree.column(c, opt) * self._scale / old)})
+            if self.root.state() == "normal":
+                self.root.geometry(f"{min(round(self.root.winfo_width() * self._scale / old), sw - 80)}x"
+                                   f"{min(round(self.root.winfo_height() * self._scale / old), sh - 80)}")
+            self._apply_thumbs_mode()
+            for row in (self._opts, self._tools):
+                row._layout = None
+                self.root.after_idle(row._reflow)
+
+    def _font(self, like: str, grow: int = 0, **opts) -> tkfont.Font:
+        """A font like the named font `like`, `grow` pixels/points bigger, that keeps up
+        with the text size. Keep a reference: Tk drops a font nothing refers to."""
+        base = self._base_fonts.get(like, 9)
+        f = tkfont.nametofont(like, root=self.root).copy()
+        self._base_fonts[f.name] = base - grow if base < 0 else base + grow
+        f.configure(size=round(self._base_fonts[f.name] * (self._dpi if base < 0 else 1)
+                               * self._text_scale), **opts)
+        return f
+
+    def _body_font(self) -> str:
+        return "SunValleyBodyFont" if "SunValleyBodyFont" in self._base_fonts else "TkDefaultFont"
+
+    def _follow_windows_settings(self):
+        """Every 2 s: pick up a change of the Windows theme or text size, if followed."""
+        if self.settings.get("theme") == "system" and self._wanted_theme() != self._theme:
+            self._apply_theme()
+        if (self.settings.get("text_size") not in TEXT_SIZES
+                and winui.windows_text_scale() != self._text_scale):
+            self._apply_text_size()
+        self.root.after(2000, self._follow_windows_settings)
 
     def _build_ui(self):
         self._build_menu()
@@ -345,83 +619,128 @@ class App:
         # Toolbar
         toolbar = ttk.Frame(self.root, padding=(10, 8, 10, 4))
         toolbar.pack(fill="x")
-
-        ttk.Button(toolbar, text="Add files", command=self.add_files).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Add folder", command=self.add_folder).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Remove", command=self.remove_selected).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Clear", command=self.clear_files).pack(side="left", padx=2)
-        self.retry_btn = ttk.Button(toolbar, text="Retry failed", command=self.retry_failed)
-        self.retry_btn.pack(side="left", padx=2)
-        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=8)
-        ttk.Button(toolbar, text="Inspect", command=self.inspect_selected).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Show in folder", command=self.show_in_folder).pack(side="left", padx=2)
         self.show_thumbs_var = tk.BooleanVar(value=bool(self.settings.get("show_thumbs")))
         ttk.Checkbutton(
-            toolbar, text="Show thumbnails", variable=self.show_thumbs_var,
+            toolbar, text=_("Show thumbnails"), variable=self.show_thumbs_var,
             command=self._on_thumbs_toggle,
             style="Switch.TCheckbutton" if _HAS_SVTTK else "TCheckbutton",
         ).pack(side="right", padx=2)
+        # The buttons wrap onto another line when they don't fit (long translations).
+        self._tools = tools = WrapRow(toolbar)
+        tools.pack(side="left", fill="x", expand=True)
+        g = tools.group()
+        ttk.Button(g, text=_("Add files"), command=self.add_files).pack(side="left", padx=2)
+        ttk.Button(g, text=_("Add folder"), command=self.add_folder).pack(side="left", padx=2)
+        ttk.Button(g, text=_("Remove"), command=self.remove_selected).pack(side="left", padx=2)
+        ttk.Button(g, text=_("Clear"), command=self.clear_files).pack(side="left", padx=2)
+        self.retry_btn = ttk.Button(g, text=_("Retry failed"), command=self.retry_failed)
+        self.retry_btn.pack(side="left", padx=2)
+        g = tools.group()
+        ttk.Button(g, text=_("Inspect"), command=self.inspect_selected).pack(side="left", padx=2)
+        ttk.Button(g, text=_("Show in folder"), command=self.show_in_folder).pack(side="left", padx=2)
 
-        # Options strip
-        opts = ttk.Frame(self.root, padding=(10, 4))
+        # Options strip: wraps onto more lines when the window is too narrow.
+        opts = WrapRow(self.root, padding=(10, 4))
         opts.pack(fill="x")
+        self._opts = opts
 
-        ttk.Label(opts, text="Mode:").pack(side="left", padx=(0, 4))
-        self.mode_var = tk.StringVar(value=MODE_LABELS[Mode(self.settings.get("mode"))])
+        # "Convert to:" a preset; "Custom…" shows the choices it sets (the groups below).
+        g = opts.group()
+        ttk.Label(g, text=_("Convert to:")).pack(side="left", padx=(0, 4))
+        self.preset_var = tk.StringVar()
+        preset_combo = ttk.Combobox(
+            g, textvariable=self.preset_var, state="readonly", width=34,
+            values=[_(p[0]) for p in PRESETS.values()] + [_(CUSTOM)])
+        preset_combo.pack(side="left", padx=2)
+        preset_combo.bind("<<ComboboxSelected>>", self._on_preset_change)
+        self._custom_groups = []
+
+        g = opts.group()
+        self._custom_groups.append(g)
+        ttk.Label(g, text=_("Mode:")).pack(side="left", padx=(0, 4))
+        self.mode_var = tk.StringVar(value=_(MODE_LABELS[Mode(self.settings.get("mode"))]))
         mode_combo = ttk.Combobox(
-            opts, textvariable=self.mode_var, state="readonly", width=30,
-            values=list(MODE_LABELS.values()),
+            g, textvariable=self.mode_var, state="readonly", width=30,
+            values=[_(v) for v in MODE_LABELS.values()],
         )
         mode_combo.pack(side="left", padx=2)
         mode_combo.bind("<<ComboboxSelected>>", self._on_mode_change)
 
-        ttk.Separator(opts, orient="vertical").pack(side="left", fill="y", padx=8)
-
-        ttk.Label(opts, text="Format:").pack(side="left", padx=(0, 4))
+        g = opts.group()
+        self._custom_groups.append(g)
+        ttk.Label(g, text=_("Format:")).pack(side="left", padx=(0, 4))
         cur_fmt = self.settings.get("out_format")
         if cur_fmt not in REGISTRY:
             cur_fmt = "mp4"
-        self._fmt_label_to_id = {h.label: fid for fid, h in REGISTRY.items()}
-        self.format_var = tk.StringVar(value=REGISTRY[cur_fmt].label)
+        self._fmt_label_to_id = {_(h.label): fid for fid, h in REGISTRY.items()}
+        self.format_var = tk.StringVar(value=_(REGISTRY[cur_fmt].label))
         fmt_combo = ttk.Combobox(
-            opts, textvariable=self.format_var, state="readonly", width=18,
-            values=[h.label for h in REGISTRY.values()],
+            g, textvariable=self.format_var, state="readonly", width=18,
+            values=[_(h.label) for h in REGISTRY.values()],
         )
         fmt_combo.pack(side="left", padx=2)
         fmt_combo.bind("<<ComboboxSelected>>", self._on_format_change)
 
-        ttk.Separator(opts, orient="vertical").pack(side="left", fill="y", padx=8)
+        # Re-encode choices (codec, quality, resolution): kept in settings, shown in combos.
+        self._video_combos = []
+        for label, var_name, values, handler, width in (
+                (N_("Re-encode as:"), "codec_var", [_(v) for v in CODEC_LABELS.values()],
+                 self._on_codec_change, 26),
+                (N_("Quality:"), "quality_var",
+                 [_(v) for v in QUALITY_LABELS.values()] + [_(FIT_TO_SIZE)],
+                 self._on_quality_change, 14),
+                (N_("Resolution:"), "height_var", [_(v) for v in HEIGHT_LABELS.values()],
+                 self._on_height_change, 9)):
+            g = opts.group()
+            self._custom_groups.append(g)
+            ttk.Label(g, text=_(label)).pack(side="left", padx=(0, 4))
+            setattr(self, var_name, tk.StringVar())
+            combo = ttk.Combobox(g, textvariable=getattr(self, var_name), state="readonly",
+                                 width=width, values=values)
+            combo.pack(side="left", padx=2)
+            combo.bind("<<ComboboxSelected>>", handler)
+            self._video_combos.append(combo)
 
-        ttk.Label(opts, text="Parallel:").pack(side="left", padx=(0, 4))
+        g = opts.group()
+        ttk.Label(g, text=_("Parallel:")).pack(side="left", padx=(0, 4))
         self.concurrency_var = tk.StringVar(value=str(self.settings.get("concurrency")))
         conc_combo = ttk.Combobox(
-            opts, textvariable=self.concurrency_var, state="readonly", width=4,
+            g, textvariable=self.concurrency_var, state="readonly", width=4,
             values=["1", "2", "3", "4", "5", "6", "8"],
         )
         conc_combo.pack(side="left", padx=2)
         conc_combo.bind("<<ComboboxSelected>>", self._on_concurrency_change)
 
-        ttk.Separator(opts, orient="vertical").pack(side="left", fill="y", padx=8)
-
-        ttk.Label(opts, text="If exists:").pack(side="left", padx=(0, 4))
+        g = opts.group()
+        ttk.Label(g, text=_("If exists:")).pack(side="left", padx=(0, 4))
         self.conflict_var = tk.StringVar(value=self.settings.get("conflict"))
-        for label, val in (("Rename", ConflictPolicy.RENAME.value),
-                          ("Overwrite", ConflictPolicy.OVERWRITE.value),
-                          ("Skip", ConflictPolicy.SKIP.value)):
+        for label, val in ((N_("Rename"), ConflictPolicy.RENAME.value),
+                          (N_("Overwrite"), ConflictPolicy.OVERWRITE.value),
+                          (N_("Skip"), ConflictPolicy.SKIP.value)):
             ttk.Radiobutton(
-                opts, text=label, value=val, variable=self.conflict_var,
+                g, text=_(label), value=val, variable=self.conflict_var,
                 command=self._on_conflict_change,
             ).pack(side="left", padx=2)
+        self._show_video_choices()
+        preset = matching_preset(self._selected_mode(), self._selected_format(),
+                                 *self._selected_video())
+        self.preset_var.set(_(PRESETS[preset][0]) if preset in PRESETS else _(CUSTOM))
+        for g in self._custom_groups:
+            opts.show(g, preset == "custom")
 
         # Output folder
         out_frame = ttk.Frame(self.root, padding=(10, 4))
         out_frame.pack(fill="x")
-        ttk.Label(out_frame, text="Output:").pack(side="left", padx=(0, 6))
+        ttk.Label(out_frame, text=_("Output:")).pack(side="left", padx=(0, 6))
         self.output_var = tk.StringVar(value=self.settings.get("output_dir"))
-        out_label = ttk.Label(out_frame, textvariable=self.output_var, foreground="#555")
+        shown = tk.StringVar()                 # the folder, or "(same folder as source)" translated
+        self.output_var.trace_add("write", lambda *_a: shown.set(
+            _(SAME_AS_SOURCE) if self.output_var.get() == SAME_AS_SOURCE else self.output_var.get()))
+        self.output_var.set(self.output_var.get())
+        out_label = ttk.Label(out_frame, textvariable=shown, style="Muted.TLabel")
         out_label.pack(side="left", fill="x", expand=True)
-        ttk.Button(out_frame, text="Browse", command=self.choose_output).pack(side="right", padx=2)
-        ttk.Button(out_frame, text="Same as source", command=self.reset_output).pack(side="right", padx=2)
+        ttk.Button(out_frame, text=_("Browse"), command=self.choose_output).pack(side="right", padx=2)
+        ttk.Button(out_frame, text=_("Same as source"), command=self.reset_output).pack(side="right", padx=2)
 
         # File list
         list_wrap = ttk.Frame(self.root, padding=(10, 4))
@@ -437,15 +756,15 @@ class App:
         # Defaults add up to the default window's 860px list; min widths stay small, as
         # dragging a border can't go below them (Status stopped at 120).
         headings = [
-            ("num", "#", 36, 24, False, "e"),
-            ("file", "File", 210, 60, True, "w"),
-            ("folder", "Folder", 140, 40, True, "w"),
-            ("size", "Size", 70, 40, False, "e"),
-            ("duration", "Length", 66, 40, False, "e"),
-            ("status", "Status", 150, 40, True, "w"),
-            ("progress", "Progress", 64, 40, False, "e"),
-            ("speed", "Speed", 56, 40, False, "e"),
-            ("eta", "ETA", 56, 40, False, "e"),
+            ("num", N_("#"), 36, 24, False, "e"),
+            ("file", N_("File"), 180, 60, True, "w"),
+            ("folder", N_("Folder"), 120, 40, True, "w"),
+            ("size", N_("Size"), 70, 40, False, "e"),
+            ("duration", N_("Length"), 66, 40, False, "e"),
+            ("status", N_("Status"), 200, 40, True, "w"),     # "Done (hevc_nvenc) · 4.4 MB (-68%)"
+            ("progress", N_("Progress"), 64, 40, False, "e"),
+            ("speed", N_("Speed"), 56, 40, False, "e"),
+            ("eta", N_("ETA"), 56, 40, False, "e"),
         ]
         saved = self.settings.get("col_widths")
         saved = saved if isinstance(saved, dict) else {}
@@ -456,18 +775,26 @@ class App:
             if not isinstance(w, int) or w < minw:   # settings.json is hand-editable
                 w = width
             # Every column but # sorts (# is the position, i.e. the conversion order).
-            self.tree.heading(key, text=label,
+            self.tree.heading(key, text=_(label),
                               command=(lambda k=key: self._sort_by(k)) if key != "num" else "")
-            self.tree.column(key, width=w, minwidth=minw, stretch=stretch, anchor=anchor)
-        self.tree.tag_configure("failed", foreground="#b00020")
-        self.tree.tag_configure("done", foreground="#0a7d29")
-        self.tree.tag_configure("cancelled", foreground="#996600")
-        self.tree.tag_configure("running", foreground="#0a4d9e")
+            # Saved widths are at 100% scaling and text size, like the defaults.
+            self.tree.column(key, width=self._px(w), minwidth=self._px(minw), stretch=stretch,
+                             anchor=anchor)
+        # Row colours: _apply_theme, as they differ per theme.
         self.tree.bind("<Double-1>", self._on_row_double_click)
+        self.tree.bind("<Return>", self._on_row_double_click)
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
         self.tree.bind("<Shift-Up>", lambda e: self._extend_selection(-1))
         self.tree.bind("<Shift-Down>", lambda e: self._extend_selection(1))
+        self.tree.bind("<Alt-Up>", lambda e: self._move_selected(-1))
+        self.tree.bind("<Alt-Down>", lambda e: self._move_selected(1))
+        self.tree.bind("<Control-a>", lambda e: (self.tree.selection_set(self.tree.get_children()),
+                                                 "break")[1])
         self.tree.bind("<Button-3>", self._on_right_click)
+        # The right-click menu from the keyboard: Shift+F10 or the Menu key.
+        self.tree.bind("<Shift-F10>", self._on_menu_key)
+        if os.name == "nt":
+            self.tree.bind("<App>", self._on_menu_key)
         self.tree.bind("<ButtonPress-1>", self._on_tree_press, add="+")
         self.tree.bind("<B1-Motion>", self._on_tree_drag, add="+")
         self.tree.bind("<ButtonRelease-1>", self._on_tree_release, add="+")
@@ -488,11 +815,17 @@ class App:
         self.tree.pack(side="left", fill="both", expand=True)
         self._apply_thumbs_mode()
 
-        # Drop hint overlay
-        if _HAS_DND:
-            hint = ttk.Label(self.root, text="Tip: drag .ts / .mkv / .mp4 / .mov … video files into the window",
-                             foreground="#888", padding=(10, 0))
-            hint.pack(fill="x")
+        # Shown over the empty list (_update_empty_state). A click opens Add files.
+        self._empty = ttk.Frame(list_wrap, padding=20, cursor="hand2")
+        big = ttk.Label(self._empty, anchor="center", cursor="hand2",
+                        text=_("Drop videos or folders here") if _HAS_DND else _("No videos yet"),
+                        font="SunValleySubtitleFont" if _HAS_SVTTK else "TkHeadingFont")
+        small = ttk.Label(self._empty, anchor="center", cursor="hand2", style="Muted.TLabel",
+                          text=_("or click Add files (Ctrl+O) or Add folder (Ctrl+Shift+O)"))
+        big.pack()
+        small.pack(pady=(6, 0))
+        for w in (self._empty, big, small):
+            w.bind("<Button-1>", lambda e: self.add_files())
 
         # Bottom: overall progress + start/cancel
         bot = ttk.Frame(self.root, padding=(10, 6, 10, 10))
@@ -504,117 +837,182 @@ class App:
         bot_row = ttk.Frame(bot)
         bot_row.pack(fill="x")
         self.status_label = ttk.Label(bot_row, text=self._initial_status_text())
-        self.status_label.pack(side="left")
-        self.count_label = ttk.Label(bot_row, foreground="#888")      # "12 files"
-        self.count_label.pack(side="left", padx=(16, 0))
+        self.count_label = ttk.Label(bot_row, style="Muted.TLabel")      # "12 files"
+        self.watch_label = ttk.Label(bot_row, style="Muted.TLabel")      # "Watching TV"
+        self._show_watching()
 
-        self.cancel_btn = ttk.Button(bot_row, text="Cancel", command=self.cancel_all, state="disabled")
+        self.cancel_btn = ttk.Button(bot_row, text=_("Cancel"), command=self.cancel_all, state="disabled")
         self.cancel_btn.pack(side="right", padx=2)
 
-        self.pause_btn = ttk.Button(bot_row, text="Pause", command=self.toggle_pause, state="disabled")
+        self.pause_btn = ttk.Button(bot_row, text=_("Pause"), command=self.toggle_pause, state="disabled")
         self.pause_btn.pack(side="right", padx=2)
 
-        self.start_btn = ttk.Button(bot_row, text="Start", command=self.start, style="Accent.TButton")
+        self.start_btn = ttk.Button(bot_row, text=_("Start"), command=self.start, style="Accent.TButton")
         self.start_btn.pack(side="right", padx=2)
 
-        if feedback.FORM_URL:
-            self._link_font = tkfont.nametofont("TkDefaultFont").copy()   # ref: Tk drops it on GC
-            self._link_font.configure(underline=True)
-            link = ttk.Label(bot_row, text="Send feedback", cursor="hand2", font=self._link_font)
+        if feedback.FORM_URL:     # also in the Help menu, for the keyboard
+            self._link_font = self._font(self._body_font(), underline=True)   # ref: Tk drops it on GC
+            link = ttk.Label(bot_row, text=_("Send feedback"), cursor="hand2", font=self._link_font)
             link.pack(side="right", padx=(0, 14))
             link.bind("<Button-1>", lambda e: self.send_feedback())
+        # Packed after the buttons, so a long text gets cut, never the buttons.
+        self.status_label.pack(side="left")
+        self.count_label.pack(side="left", padx=(16, 0))
+        self.watch_label.pack(side="left", padx=(16, 0))
 
-        # Right-click context menu
+        # Right-click context menu (Shift+F10 or the Menu key from the keyboard)
         self.ctx_menu = tk.Menu(self.root, tearoff=0)
-        self.ctx_menu.add_command(label="Open output", command=self.open_output_file)
-        self.ctx_menu.add_command(label="Show in folder", command=self.show_in_folder)
-        self.ctx_menu.add_command(label="Open log", command=self.open_log_file)
-        self.ctx_menu.add_command(label="Preview", command=self.preview_selected)
-        self.ctx_menu.add_command(label="Inspect", command=self.inspect_selected)
-        self.ctx_menu.add_command(label="Audio tracks…", command=self.choose_audio_tracks)
+        self.ctx_menu.add_command(label=_("Open output"), command=self.open_output_file,
+                                  accelerator=_("Enter"), underline=0)
+        self.ctx_menu.add_command(label=_("Show in folder"), command=self.show_in_folder, underline=0)
+        self.ctx_menu.add_command(label=_("Open log"), command=self.open_log_file, underline=5)
+        self.ctx_menu.add_command(label=_("Preview"), command=self.preview_selected, underline=0)
+        self.ctx_menu.add_command(label=_("Inspect"), command=self.inspect_selected, underline=0)
+        self.ctx_menu.add_command(label=_("Audio tracks…"), command=self.choose_audio_tracks,
+                                  underline=0)
         self.ctx_menu.add_separator()
-        self.ctx_menu.add_command(label="Convert next", command=self.convert_next)
-        self.ctx_menu.add_command(label="Remove from list", command=self.remove_selected)
+        self.ctx_menu.add_command(label=_("Convert next"), command=self.convert_next, underline=8)
+        self.ctx_menu.add_command(label=_("Convert again"), command=self.convert_again, underline=9)
+        self.ctx_menu.add_command(label=_("Move up"), command=lambda: self._move_selected(-1),
+                                  accelerator=_("Alt+Up"), underline=5)
+        self.ctx_menu.add_command(label=_("Move down"), command=lambda: self._move_selected(1),
+                                  accelerator=_("Alt+Down"), underline=5)
+        self.ctx_menu.add_command(label=_("Join into one file"), command=self.join_selected,
+                                  accelerator=_("Ctrl+J"), underline=0)
+        self.ctx_menu.add_command(label=_("Remove from list"), command=self.remove_selected,
+                                  accelerator=_("Delete"), underline=0)
 
     def _build_menu(self):
         menubar = tk.Menu(self.root)
         self.root.config(menu=menubar)
 
+        # Alt+the underlined letter opens a menu; the shortcuts work anywhere in the window.
         file_menu = tk.Menu(menubar, tearoff=0)
-        file_menu.add_command(label="Add files...", command=self.add_files, accelerator="Ctrl+O")
-        file_menu.add_command(label="Clear list", command=self.clear_files)
+        file_menu.add_command(label=_("Add files..."), command=self.add_files,
+                              accelerator=_("Ctrl+O"), underline=4)
+        file_menu.add_command(label=_("Add folder..."), command=self.add_folder,
+                              accelerator=_("Ctrl+Shift+O"), underline=5)
+        file_menu.add_command(label=_("Clear list"), command=self.clear_files, underline=0)
         file_menu.add_separator()
-        file_menu.add_command(label="Conversion history...", command=self.show_history)
-        file_menu.add_command(label="Conversion analytics...", command=self.show_analytics)
-        file_menu.add_command(label="Thumbnail gallery...", command=self.show_gallery)
+        file_menu.add_command(label=_("Conversion history..."), command=self.show_history,
+                              underline=11)
+        file_menu.add_command(label=_("Conversion analytics..."), command=self.show_analytics,
+                              underline=11)
+        file_menu.add_command(label=_("Thumbnail gallery..."), command=self.show_gallery,
+                              underline=0)
         file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self._quit_app)
-        menubar.add_cascade(label="File", menu=file_menu)
-        self.root.bind_all("<Control-o>", lambda e: self.add_files())
+        file_menu.add_command(label=_("Exit"), command=self._quit_app, underline=1)
+        menubar.add_cascade(label=_("File"), menu=file_menu, underline=0)
+
+        run_menu = tk.Menu(menubar, tearoff=0)
+        run_menu.add_command(label=_("Start"), command=self.start, accelerator=_("Ctrl+Enter"),
+                             underline=0)
+        run_menu.add_command(label=_("Pause / Resume"), command=self.toggle_pause,
+                             accelerator=_("Ctrl+P"), underline=0)
+        run_menu.add_command(label=_("Cancel"), command=self.cancel_all, underline=0)
+        run_menu.add_command(label=_("Retry failed"), command=self.retry_failed,
+                             accelerator=_("Ctrl+R"), underline=0)
+        run_menu.add_separator()
+        run_menu.add_command(label=_("Convert selected next"), command=self.convert_next,
+                             underline=17)
+        run_menu.add_command(label=_("Convert selected again"), command=self.convert_again,
+                             underline=18)
+        run_menu.add_command(label=_("Move selected up"), command=lambda: self._move_selected(-1),
+                             accelerator=_("Alt+Up"), underline=14)
+        run_menu.add_command(label=_("Move selected down"), command=lambda: self._move_selected(1),
+                             accelerator=_("Alt+Down"), underline=14)
+        run_menu.add_command(label=_("Join selected into one file"), command=self.join_selected,
+                             accelerator=_("Ctrl+J"), underline=0)
+        sort_menu = tk.Menu(run_menu, tearoff=0)      # = clicking a column header
+        for key, label in (("file", N_("File name")), ("folder", N_("Folder")), ("size", N_("Size")),
+                           ("duration", N_("Length")), ("status", N_("Status"))):
+            sort_menu.add_command(label=_(label), underline=0, command=lambda k=key: self._sort_by(k))
+        run_menu.add_cascade(label=_("Sort list by"), menu=sort_menu, underline=5)
+        menubar.add_cascade(label=_("Convert"), menu=run_menu, underline=0)
+
+        for keys, action in (("<Control-o>", self.add_files), ("<Control-O>", self.add_folder),
+                             ("<Control-Return>", self.start), ("<Control-p>", self.toggle_pause),
+                             ("<Control-r>", self.retry_failed), ("<Control-j>", self.join_selected)):
+            self.root.bind_all(keys, lambda e, a=action: (a(), "break")[1])
 
         edit_menu = tk.Menu(menubar, tearoff=0)
         self.hw_var = tk.BooleanVar(value=self.settings.get("prefer_hw"))
         edit_menu.add_checkbutton(
-            label="Prefer GPU encoding when available",
-            variable=self.hw_var, command=self._on_hw_change,
+            label=_("Prefer GPU encoding when available"),
+            variable=self.hw_var, command=self._on_hw_change, underline=7,
         )
         self.delete_after_var = tk.BooleanVar(
             value=self.settings.get("delete_source_after_success")
         )
         edit_menu.add_checkbutton(
-            label="Delete source file after successful conversion",
-            variable=self.delete_after_var, command=self._on_delete_after_change,
+            label=_("Delete source file after successful conversion"),
+            variable=self.delete_after_var, command=self._on_delete_after_change, underline=0,
         )
         self.tray_var = tk.BooleanVar(value=self.settings.get("minimize_to_tray"))
         edit_menu.add_checkbutton(
-            label="Minimize to system tray on close",
-            variable=self.tray_var, command=self._on_tray_change,
+            label=_("Minimize to system tray on close"),
+            variable=self.tray_var, command=self._on_tray_change, underline=0,
             state="normal" if tray.available() else "disabled",
         )
         # Not saved: a forgotten "Shut down" must not carry over to the next launch.
         self.when_done_var = tk.StringVar(value="nothing")
         if os.name == "nt":
             done_menu = tk.Menu(edit_menu, tearoff=0)
-            for label, val in (("Do nothing", "nothing"), ("Sleep", "sleep"),
-                               ("Shut down", "shutdown")):
-                done_menu.add_radiobutton(label=label, variable=self.when_done_var, value=val)
-            edit_menu.add_cascade(label="When conversions finish", menu=done_menu)
+            for label, val, key in ((N_("Do nothing"), "nothing", 0), (N_("Sleep"), "sleep", 0),
+                                    (N_("Shut down"), "shutdown", 1)):
+                done_menu.add_radiobutton(label=_(label), variable=self.when_done_var, value=val,
+                                          underline=key)
+            edit_menu.add_cascade(label=_("When conversions finish"), menu=done_menu, underline=0)
+        edit_menu.add_command(label=_("Watch a folder..."), command=self.choose_watch_folder,
+                              underline=1)
+        edit_menu.add_command(label=_("Stop watching"), command=self.stop_watching, underline=3)
         edit_menu.add_separator()
-        saved_theme = self.settings.get("theme")
-        if saved_theme not in ("light", "dark"):
-            saved_theme = "light"
-        self.theme_var = tk.StringVar(value=saved_theme)
-        theme_state = "normal" if _HAS_SVTTK else "disabled"
-        edit_menu.add_radiobutton(
-            label="Light theme", variable=self.theme_var, value="light",
-            command=self._on_theme_change, state=theme_state,
-        )
-        edit_menu.add_radiobutton(
-            label="Dark theme", variable=self.theme_var, value="dark",
-            command=self._on_theme_change, state=theme_state,
-        )
-        menubar.add_cascade(label="Settings", menu=edit_menu)
+        theme = self.settings.get("theme")
+        self.theme_var = tk.StringVar(value=theme if theme in ("light", "dark") else "system")
+        theme_menu = tk.Menu(edit_menu, tearoff=0)
+        for label, val in ((N_("Same as Windows"), "system"), (N_("Light"), "light"), (N_("Dark"), "dark")):
+            theme_menu.add_radiobutton(label=_(label), variable=self.theme_var, value=val,
+                                       command=self._on_theme_change, underline=0)
+        edit_menu.add_cascade(label=_("Theme"), menu=theme_menu, underline=0,
+                              state="normal" if _HAS_SVTTK else "disabled")
+        size = self.settings.get("text_size")
+        self.text_size_var = tk.StringVar(value=str(size) if size in TEXT_SIZES else "system")
+        size_menu = tk.Menu(edit_menu, tearoff=0)
+        for label, val in [(N_("Same as Windows"), "system")] + [(f"{p}%", str(p)) for p in TEXT_SIZES]:
+            size_menu.add_radiobutton(label=_(label), variable=self.text_size_var, value=val,
+                                      command=self._on_text_size_change,
+                                      underline=0 if val == "system" else -1)
+        edit_menu.add_cascade(label=_("Text size"), menu=size_menu, underline=2)
+        lang = self.settings.get("language")
+        self.language_var = tk.StringVar(value=lang if lang in i18n.LANGUAGES else "system")
+        lang_menu = tk.Menu(edit_menu, tearoff=0)
+        for code, name in [("system", _("Same as Windows"))] + list(i18n.LANGUAGES.items()):
+            lang_menu.add_radiobutton(label=name, variable=self.language_var, value=code,
+                                      command=self._on_language_change)
+        edit_menu.add_cascade(label=_("Language"), menu=lang_menu, underline=0)
+        menubar.add_cascade(label=_("Settings"), menu=edit_menu, underline=0)
 
         help_menu = tk.Menu(menubar, tearoff=0)
-        help_menu.add_command(label="Check for updates...",
+        help_menu.add_command(label=_("Check for updates..."), underline=0,
                               command=lambda: self._check_updates_async(manual=True))
         self.check_updates_var = tk.BooleanVar(value=self.settings.get("check_updates"))
         help_menu.add_checkbutton(
-            label="Check for updates on startup",
+            label=_("Check for updates on startup"), underline=22,
             variable=self.check_updates_var, command=self._on_check_updates_change,
         )
         help_menu.add_separator()
-        help_menu.add_command(label="What's new", command=self.show_whats_new)
+        help_menu.add_command(label=_("What's new"), command=self.show_whats_new, underline=0)
         if feedback.FORM_URL:
-            help_menu.add_command(label="Send feedback...", command=self.send_feedback)
-        help_menu.add_command(label="About", command=self._show_about)
-        menubar.add_cascade(label="Help", menu=help_menu)
+            help_menu.add_command(label=_("Send feedback..."), command=self.send_feedback,
+                                  underline=0)
+        help_menu.add_command(label=_("About"), command=self._show_about, underline=0)
+        menubar.add_cascade(label=_("Help"), menu=help_menu, underline=0)
 
     def _initial_status_text(self):
         hw = working_hw_encoders()
         if hw:
-            return f"Ready  •  GPU encoder available: {hw[0]}"
-        return "Ready  •  CPU encoding only"
+            return _("Ready  •  GPU encoder available: {encoder}").format(encoder=hw[0])
+        return _("Ready  •  CPU encoding only")
 
     def _enable_dnd(self):
         if not _HAS_DND:
@@ -627,19 +1025,19 @@ class App:
 
     def add_files(self):
         paths = filedialog.askopenfilenames(
-            title="Select video files",
+            title=_("Select video files"),
             filetypes=[
-                ("Video files", " ".join("*" + e for e in SUPPORTED_EXTS)),
-                ("MPEG-TS files", "*.ts *.m2ts *.mts"),
+                (_("Video files"), " ".join("*" + e for e in SUPPORTED_EXTS)),
+                (_("MPEG-TS files"), "*.ts *.m2ts *.mts"),
                 ("Matroska / WebM", "*.mkv *.webm"),
-                ("All files", "*.*"),
+                (_("All files"), "*.*"),
             ],
         )
         if paths:
             self._add_paths(list(paths))
 
     def add_folder(self):
-        d = filedialog.askdirectory(title="Select a folder to scan for video files")
+        d = filedialog.askdirectory(title=_("Select a folder to scan for video files"))
         if d:
             self._add_videos([d])
 
@@ -649,23 +1047,30 @@ class App:
         if found:
             self._add_paths(found)
         else:
-            messagebox.showinfo("Add videos", "No supported video files found.\n\n"
-                                "Supported: " + " ".join(SUPPORTED_EXTS))
+            messagebox.showinfo(_("Add videos"), _("No supported video files found.") + "\n\n"
+                                + _("Supported: {types}").format(types=" ".join(SUPPORTED_EXTS)))
 
     def _add_paths(self, paths):
-        existing = {str(j.src) for j in self.jobs}
+        existing = {str(p) for j in self.jobs for p in j.sources()}
         added = 0
         new_jobs = []
+        done = history.done_index(self.history.all())
         for p in paths:
             p = os.path.abspath(p)
             if p in existing:
                 continue
             src = Path(p)
             try:
-                size = src.stat().st_size
+                size, mtime = src.stat().st_size, src.stat().st_mtime
             except OSError:
-                size = 0
+                size, mtime = 0, 0.0
             job = Job(src=src, out_dir=Path("."), file_size=size)
+            before = history.converted_before(done, p, mtime)
+            if before:
+                job.status = CONVERTED_BEFORE
+                job.stage = _("Converted before ({date})").format(date=before.timestamp[:10])
+                job.out_path = Path(before.out) if before.out else None
+                job.out_size = before.size
             self.jobs.append(job)
             iid = str(id(job))
             self.job_by_iid[iid] = job
@@ -676,7 +1081,7 @@ class App:
         if added:
             self._refresh_button_state()
             self._apply_order()     # numbers the new rows; they go last, so no sort arrow
-            self._in_background(new_jobs, lambda j: probe_duration(j.src), self._set_length)
+            self._in_background(new_jobs, self._probe_length, self._set_length)
             if self.show_thumbs_var.get():
                 self._load_thumbs_async(new_jobs, self._THUMB_W, self._set_row_thumb,
                                         height=self._THUMB_H)
@@ -689,9 +1094,11 @@ class App:
             jobs = [self.job_by_iid[i] for i in sel if i in self.job_by_iid]
             busy = sum(j.status == "Running" for j in jobs)
             if busy and not messagebox.askyesno(
-                    "Remove from list",
-                    f"{busy} of these file(s) {'is' if busy == 1 else 'are'} converting right "
-                    f"now. Stop {'it' if busy == 1 else 'them'} and remove from the list?"):
+                    _("Remove from list"),
+                    _("One of these files is converting right now. Stop it and remove it from "
+                      "the list?") if busy == 1 else
+                    _("{n} of these files are converting right now. Stop them and remove them "
+                      "from the list?").format(n=busy)):
                 return
             self.queue.remove(jobs)
         for iid in sel:
@@ -702,6 +1109,124 @@ class App:
             self.tree.delete(iid)
         self._refresh_button_state()
         self._apply_order(self._sort)       # renumber; still sorted, so keep the arrow
+
+    def choose_watch_folder(self):
+        d = filedialog.askdirectory(
+            title=_("Convert the new videos that appear in this folder (and below)"))
+        if not d:
+            return
+        self.settings.set("watch_folder", d)
+        self.settings.set("watch_since", time.time())     # new ones only, not what's there
+        self.settings.save()
+        self._watch_seen = {}
+        self._show_watching()
+
+    def stop_watching(self):
+        self.settings.set("watch_folder", "")
+        self.settings.save()
+        self._show_watching()
+
+    def _show_watching(self):
+        folder = self.settings.get("watch_folder")
+        self.watch_label.config(
+            text=_("Watching {folder}").format(folder=Path(folder).name or folder) if folder else "")
+
+    _watch_waiting = False          # recordings arrived during a batch: start once it ends
+
+    def _watch_tick(self):
+        """Every 15 s: look for finished recordings in the watched folder (on a worker
+        thread: a big folder takes a while), then add and convert them."""
+        folder = self.settings.get("watch_folder")
+        if folder and not self._watch_busy and os.path.isdir(folder):
+            self._watch_busy = True
+            since, seen = float(self.settings.get("watch_since") or 0), dict(self._watch_seen)
+
+            def scan():
+                try:
+                    result = finished_recordings(folder, since, seen, time.time())
+                except OSError:
+                    result = ([], seen)
+                self.root.after(0, self._watch_found, folder, *result)
+            threading.Thread(target=scan, daemon=True).start()
+        self.root.after(15000, self._watch_tick)
+
+    def _watch_found(self, folder, ready, seen):
+        self._watch_busy = False
+        if folder != self.settings.get("watch_folder"):     # stopped or changed meanwhile
+            return
+        self._watch_seen = seen
+        # Not again: what's listed, was converted (its outputs too), or this watch added
+        # already (and the user may have removed since).
+        known = {os.path.normcase(str(p)) for j in self.jobs
+                 for p in (*j.sources(), j.out_path) if p}
+        known |= {os.path.normcase(x) for e in self.history.all()
+                  for x in (e.out, e.src if e.result == "Done" else "") if x}
+        new = [p for p in ready if os.path.normcase(p) not in known | self._watch_added]
+        self._watch_added |= {os.path.normcase(p) for p in new}
+        if new:
+            self._add_paths(new)
+            self._watch_start()
+
+    def _watch_start(self):
+        self._watch_waiting = self.is_running
+        if not self.is_running and any(j.status == "Queued" for j in self.jobs):
+            self.start()
+
+    def join_selected(self):
+        """Join the selected files, in list order, into one output: recorders split long
+        recordings into parts (00001.ts, 00002.ts…)."""
+        sel = set(self.tree.selection())
+        picked = [j for j in self.jobs if str(id(j)) in sel]
+        if self.is_running:
+            messagebox.showinfo(_("Join into one file"), _("Wait until the conversions finish."))
+            return
+        if len(picked) < 2:
+            messagebox.showinfo(_("Join into one file"),
+                                _("Select the parts to join first (Ctrl+click or Shift+click)."))
+            return
+        parts = [p for j in picked for p in j.sources()]
+        names = "\n".join(f"{n}. {p.name}" for n, p in enumerate(parts[:12], 1))
+        more = "\n" + _("…and {n} more").format(n=len(parts) - 12) if len(parts) > 12 else ""
+        if not messagebox.askokcancel(
+                _("Join into one file"),
+                _("Join these {n} files, in this order, into one?").format(n=len(parts))
+                + f"\n\n{names}{more}\n\n"
+                + _("To change the order, cancel and move them in the list (Alt+Up/Down).")):
+            return
+        at = self.jobs.index(picked[0])
+        for j in picked:
+            iid = str(id(j))
+            self.jobs.remove(j)
+            self.job_by_iid.pop(iid, None)
+            self._row_thumbs.pop(iid, None)
+            self.tree.delete(iid)
+        self._add_joined(parts, at)
+
+    def _add_joined(self, parts, at=None):
+        """One job reading every part in turn (see Converter._join_input)."""
+        job = Job(src=parts[0], out_dir=Path("."), parts=tuple(parts),
+                  file_size=sum(p.stat().st_size for p in parts if p.exists()))
+        self.jobs.insert(len(self.jobs) if at is None else at, job)
+        iid = str(id(job))
+        self.job_by_iid[iid] = job
+        self.tree.insert("", "end", iid=iid, values=self._row_values(job))
+        self._refresh_button_state()
+        self._apply_order()
+        self.tree.selection_set(iid)
+        self._in_background([job], self._probe_length, self._set_length)
+
+    @staticmethod
+    def _probe_length(job):
+        return sum(probe_duration(p) or 0 for p in job.sources()) or None
+
+    def convert_again(self):
+        """Queue finished files again (converted before, done or skipped)."""
+        for iid in self.tree.selection():
+            j = self.job_by_iid.get(iid)
+            if j and j.status in (*FINISHED, "Skipped"):
+                j.status, j.stage, j.out_path, j.out_size, j.progress_pct = "Queued", "", None, 0, 0
+                self._refresh_row(j)
+        self._refresh_button_state()
 
     def convert_next(self):
         """Move the selected files to the top: the list order is the conversion order,
@@ -720,46 +1245,51 @@ class App:
             return
         tracks = audio_tracks(jobs[0].src)
         if len(tracks) < 2:
-            messagebox.showinfo("Audio tracks", f"{jobs[0].src.name} has "
-                                f"{'one audio track' if tracks else 'no audio tracks'}.")
+            messagebox.showinfo(_("Audio tracks"), (
+                _("{name} has one audio track.") if tracks
+                else _("{name} has no audio tracks.")).format(name=jobs[0].src.name))
             return
         win = tk.Toplevel(self.root)
-        win.title("Audio tracks")
+        win.title(_("Audio tracks"))
         win.transient(self.root)
         body = ttk.Frame(win, padding=16)
         body.pack(fill="both", expand=True)
-        many = " (applies to the selected files with these same tracks)" if len(jobs) > 1 else ""
-        ttk.Label(body, text=f"Keep these audio tracks{many}:").pack(anchor="w", pady=(0, 8))
+        ttk.Label(body, text=_("Keep these audio tracks (for the selected files with these same "
+                               "tracks):") if len(jobs) > 1 else _("Keep these audio tracks:")
+                  ).pack(anchor="w", pady=(0, 8))
         current = jobs[0].audio_tracks
-        picks = []
+        picks, boxes = [], []
         for n, t in enumerate(tracks):
             var = tk.BooleanVar(value=current is None or n in current)
-            desc = " · ".join(str(x) for x in (t["lang"] or "unknown language", t["codec"],
+            desc = " · ".join(str(x) for x in (t["lang"] or _("unknown language"), t["codec"],
                                                 f"{t['channels']} ch" if t["channels"] else "",
                                                 t["title"]) if x)
-            ttk.Checkbutton(body, text=f"Track {n + 1}: {desc}", variable=var).pack(anchor="w")
+            boxes.append(ttk.Checkbutton(body, text=_("Track {n}: {description}").format(
+                n=n + 1, description=desc), variable=var))
+            boxes[-1].pack(anchor="w")
             picks.append(var)
-        ttk.Label(body, text="Audio-only formats (MP3, M4A, WAV, FLAC, Opus) keep only the "
-                  "first ticked track.", foreground="#888").pack(anchor="w", pady=(8, 0))
+        ttk.Label(body, text=_("Audio-only formats (MP3, M4A, WAV, FLAC, Opus) keep only the "
+                  "first ticked track."), style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
 
         def ok():
             keep = tuple(n for n, v in enumerate(picks) if v.get())
             if not keep:
-                messagebox.showinfo("Audio tracks", "Tick at least one track.", parent=win)
+                messagebox.showinfo(_("Audio tracks"), _("Tick at least one track."), parent=win)
                 return
             same = [jobs[0]] + same_audio_tracks(jobs[1:], [t["lang"] for t in tracks])
             for j in same:
                 j.audio_tracks = None if len(keep) == len(tracks) else keep
             win.destroy()
             if len(same) < len(jobs):
-                messagebox.showinfo("Audio tracks", f"{len(jobs) - len(same)} of the selected "
-                                    "files have different audio tracks, so they were left "
-                                    "as they were.")
+                messagebox.showinfo(_("Audio tracks"), _(
+                    "{n} of the selected files have different audio tracks, so they were left "
+                    "as they were.").format(n=len(jobs) - len(same)))
         btns = ttk.Frame(body)
         btns.pack(fill="x", pady=(12, 0))
-        ttk.Button(btns, text="OK", command=ok,
+        ttk.Button(btns, text=_("OK"), command=ok,
                    style="Accent.TButton" if _HAS_SVTTK else "TButton").pack(side="right")
-        ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="right", padx=6)
+        ttk.Button(btns, text=_("Cancel"), command=win.destroy).pack(side="right", padx=6)
+        self._keyboard_dialog(win, boxes[0], on_enter=ok)
 
     def clear_files(self):
         if self.is_running:
@@ -770,9 +1300,10 @@ class App:
         self._row_thumbs.clear()
         self._refresh_button_state()
         self._clear_queue_file()
+        self._taskbar_show(winui.TaskbarProgress.NONE)     # a red bar from the last batch
 
     def choose_output(self):
-        d = filedialog.askdirectory(title="Select output folder")
+        d = filedialog.askdirectory(title=_("Select output folder"))
         if d:
             self.output_var.set(d)
             self.settings.set("output_dir", d)
@@ -786,7 +1317,7 @@ class App:
     def _on_mode_change(self, _event=None):
         label = self.mode_var.get()
         for mode, lbl in MODE_LABELS.items():
-            if lbl == label:
+            if _(lbl) == label:
                 self.settings.set("mode", mode.value)
                 self.settings.save()
                 break
@@ -797,6 +1328,66 @@ class App:
     def _on_format_change(self, _event=None):
         self.settings.set("out_format", self._selected_format())
         self.settings.save()
+        self._show_video_choices()
+
+    def _selected_video(self):
+        """(codec, quality, max height) for re-encodes, as saved."""
+        codec = self.settings.get("video_codec")
+        quality = str(self.settings.get("quality"))
+        height = self.settings.get("max_height")
+        return (codec if codec in CODEC_LABELS else "h264",
+                quality if quality in QUALITY_LABELS or quality.startswith("size:") else "balanced",
+                height if height in HEIGHT_LABELS else 0)
+
+    def _show_video_choices(self):
+        """The re-encode combos show the saved choices; audio formats have no picture."""
+        codec, quality, height = self._selected_video()
+        self.codec_var.set(_(CODEC_LABELS[codec]))
+        self.quality_var.set(_(QUALITY_LABELS[quality]) if quality in QUALITY_LABELS
+                             else _("Fit to {mb} MB").format(mb=quality[5:]))
+        self.height_var.set(_(HEIGHT_LABELS[height]))
+        video = REGISTRY[self._selected_format()].kind == "video"
+        for combo in self._video_combos:
+            combo.config(state="readonly" if video else "disabled")
+
+    def _save_video(self, **values):
+        for key, value in values.items():
+            self.settings.set(key, value)
+        self.settings.save()
+        self._show_video_choices()
+
+    def _on_preset_change(self, _event=None):
+        pid = next((k for k, p in PRESETS.items() if _(p[0]) == self.preset_var.get()), "custom")
+        if pid != "custom":
+            _label, mode, fmt, codec, quality, height = PRESETS[pid]
+            self.mode_var.set(_(MODE_LABELS[mode]))
+            self.format_var.set(_(REGISTRY[fmt].label))
+            self.settings.set("mode", mode.value)
+            self.settings.set("out_format", fmt)
+            self._save_video(video_codec=codec, quality=quality, max_height=height)
+        for g in self._custom_groups:
+            self._opts.show(g, pid == "custom")
+
+    def _on_codec_change(self, _event=None):
+        label = self.codec_var.get()
+        self._save_video(video_codec=next(k for k, v in CODEC_LABELS.items() if _(v) == label))
+
+    def _on_height_change(self, _event=None):
+        label = self.height_var.get()
+        self._save_video(max_height=next(k for k, v in HEIGHT_LABELS.items() if _(v) == label))
+
+    def _on_quality_change(self, _event=None):
+        label = self.quality_var.get()
+        if label != _(FIT_TO_SIZE):
+            self._save_video(quality=next(k for k, v in QUALITY_LABELS.items() if _(v) == label))
+            return
+        from tkinter import simpledialog
+        old = self._selected_video()[1]
+        mb = simpledialog.askinteger(
+            _("Fit to size"), _("Largest size for each converted file, in MB:"), parent=self.root,
+            initialvalue=int(old[5:]) if old.startswith("size:") else 700,
+            minvalue=10, maxvalue=10_000_000)
+        self._save_video(quality=f"size:{mb}" if mb else old)    # Cancel keeps the old one
 
     def _on_conflict_change(self):
         self.settings.set("conflict", self.conflict_var.get())
@@ -817,25 +1408,34 @@ class App:
         self.converter.prefer_hw = v
 
     def _on_theme_change(self):
-        theme = self.theme_var.get()
-        self.settings.set("theme", theme)
+        self.settings.set("theme", self.theme_var.get())
         self.settings.save()
-        if _HAS_SVTTK:
-            try:
-                sv_ttk.set_theme(theme)
-            except Exception:
-                pass
-        self._apply_thumbs_mode()   # ttk style config is per-theme; re-apply row height
+        self._apply_theme()
+
+    def _on_language_change(self):
+        code = self.language_var.get()
+        self.settings.set("language", code)
+        self.settings.save()
+        new = code if code in i18n.LANGUAGES else i18n.windows_language()
+        text = N_("Restart TS-Converter to see it in {language}.")
+        messagebox.showinfo(i18n.LANGUAGES[new], (i18n.catalog(new).get(text) or text).format(
+            language=i18n.LANGUAGES[new]))
+
+    def _on_text_size_change(self):
+        v = self.text_size_var.get()
+        self.settings.set("text_size", int(v) if v.isdigit() else "system")
+        self.settings.save()
+        self._apply_text_size()
 
     def _on_delete_after_change(self):
         v = self.delete_after_var.get()
         if v and not self.settings.get("delete_source_warned"):
             ok = messagebox.askokcancel(
-                "Delete source files?",
-                "When this is enabled, the original file is permanently deleted "
-                "after each successful conversion. It is NOT sent to the Recycle Bin.\n\n"
-                "Make sure your output folder and 'If exists' policy are set correctly "
-                "before running. Continue?",
+                _("Delete source files?"),
+                _("When this is on, the original file is permanently deleted after each "
+                  "successful conversion. It is NOT sent to the Recycle Bin.") + "\n\n"
+                + _("Check the output folder and the 'If exists' choice before you start. "
+                    "Continue?"),
                 icon="warning",
             )
             if not ok:
@@ -848,7 +1448,7 @@ class App:
     def _selected_mode(self) -> Mode:
         label = self.mode_var.get()
         for mode, lbl in MODE_LABELS.items():
-            if lbl == label:
+            if _(lbl) == label:
                 return mode
         return Mode.AUTO
 
@@ -862,25 +1462,30 @@ class App:
         mode = self._selected_mode()
         conflict = self._selected_conflict()
         out_format = self._selected_format()
+        codec, quality, max_height = self._selected_video()
+        if REGISTRY[out_format].kind == "video" and (max_height or quality.startswith("size:")):
+            mode = Mode.REENCODE        # as the engine does: a copy can't resize or shrink
         output_val = self.output_var.get()
 
         def out_dir(j):
             return j.src.parent if output_val == SAME_AS_SOURCE else Path(output_val)
 
         if REGISTRY[out_format].kind == "video":       # audio outputs are far smaller
-            todo = [j for j in self.jobs if j.status != "Done"]
+            todo = [j for j in self.jobs if j.status not in FINISHED]
             short = space_shortfall((out_dir(j), j.file_size) for j in todo)
-            if short and not messagebox.askyesno("Not enough free space?", "\n".join(
-                    f"{d}: about {fmt_size(need)} needed, {fmt_size(free)} free"
-                    for d, need, free in short) + "\n\nThe converted files may not fit. "
-                    "Start anyway?", icon="warning"):
+            if short and not messagebox.askyesno(_("Not enough free space?"), "\n".join(
+                    _("{folder}: about {needed} needed, {free} free").format(
+                        folder=d, needed=fmt_size(need), free=fmt_size(free))
+                    for d, need, free in short) + "\n\n"
+                    + _("The converted files may not fit. Start anyway?"), icon="warning"):
                 return
         for j in self.jobs:
-            if j.status in ("Done",):
+            if j.status in FINISHED:
                 continue
             j.mode = mode
             j.conflict = conflict
             j.out_format = out_format
+            j.video_codec, j.quality, j.max_height = codec, quality, max_height
             j.out_dir = out_dir(j)
             j.status = "Queued"
             j.stage = ""
@@ -891,6 +1496,7 @@ class App:
             j.progress_pct = 0
             j.eta_seconds = 0
             j.out_path = None
+            j.out_size = 0
             j.actually_used = None
             j.started_at = None
             j.completed_at = None
@@ -900,11 +1506,12 @@ class App:
         self.start_btn.config(state="disabled")
         self.retry_btn.config(state="disabled")
         self.cancel_btn.config(state="normal")
-        self.pause_btn.config(state="normal", text="Pause")
-        self.status_label.config(text="Converting...")
-        self.overall_progress.config(value=0)
+        self.pause_btn.config(state="normal", text=_("Pause"))
+        self.status_label.config(text=_("Converting..."))
+        self._batch = []
+        self._show_progress(0)
 
-        pending = [j for j in self.jobs if j.status != "Done"]
+        pending = [j for j in self.jobs if j.status not in FINISHED]
         self._batch = pending
         # The batch keeps this many workers; a new Parallel setting applies to the next one.
         self._workers = int(self.settings.get("concurrency") or 2)
@@ -921,10 +1528,12 @@ class App:
             batch = {id(j) for j in self._batch}     # list order; removed files are gone
             eta = fmt_eta(batch_eta([j for j in self.jobs if id(j) in batch], time.time(),
                                     self._workers, self._prior_rate))
-            then = {"sleep": "  •  then sleep", "shutdown": "  •  then shut down"}.get(
+            then = {"sleep": "  •  " + _("then sleep"),
+                    "shutdown": "  •  " + _("then shut down")}.get(
                 self.when_done_var.get(), "")
             self.status_label.config(
-                text="Converting..." + (f"  •  about {eta} left" if eta else "") + then)
+                text=_("Converting...") + ("  •  " + _("about {time} left").format(time=eta)
+                                           if eta else "") + then)
         self.root.after(1000, self._tick_eta)
 
     def cancel_all(self):
@@ -932,29 +1541,54 @@ class App:
             return
         self.queue.cancel()
         self.cancel_btn.config(state="disabled")
-        self.pause_btn.config(state="disabled", text="Pause")
-        self.status_label.config(text="Cancelling...")
+        self.pause_btn.config(state="disabled", text=_("Pause"))
+        self.status_label.config(text=_("Cancelling..."))
 
     def toggle_pause(self):
         if not self.is_running:
             return
         if self.queue.toggle_pause():
-            self.pause_btn.config(text="Resume")
-            self.status_label.config(text="Paused (running jobs suspended; new ones held)")
+            self.pause_btn.config(text=_("Resume"))
+            self.status_label.config(text=_("Paused (running jobs suspended; new ones held)"))
         else:
-            self.pause_btn.config(text="Pause")
-            self.status_label.config(text="Converting...")
+            self.pause_btn.config(text=_("Pause"))
+            self.status_label.config(text=_("Converting..."))
+        self._show_progress(self.overall_progress["value"])
+
+    def _show_progress(self, pct):
+        """Batch progress in the bar, the window title (screen readers read it out, and
+        Alt+Tab shows it) and on the taskbar button."""
+        self.overall_progress.config(value=pct)
+        if not self.is_running:            # a late update after the batch ended
+            return
+        paused = self.queue.is_paused()
+        self.root.title((_("Paused") if paused else f"{float(pct):.0f}%") + f" · {APP_NAME}")
+        failed = any(j.status == "Failed" for j in self._batch)
+        tp = winui.TaskbarProgress
+        self._taskbar_show(tp.PAUSED if paused else tp.ERROR if failed else tp.NORMAL, pct)
+
+    def _taskbar_show(self, state, pct=0.0):
+        if self._taskbar is None:
+            self._taskbar = winui.TaskbarProgress()
+        self._taskbar.show(self.root, state, float(pct))
 
     def _finish(self, success, failed, cancelled, total):
         self.is_running = False
         self.start_btn.config(state="normal")
         self.cancel_btn.config(state="disabled")
-        self.pause_btn.config(state="disabled", text="Pause")
-        parts = [f"{success}/{total} done"]
+        self.pause_btn.config(state="disabled", text=_("Pause"))
+        self.root.title(APP_NAME)
+        tp = winui.TaskbarProgress
+        self._taskbar_show(tp.ERROR if failed else tp.NONE, 100)    # red until the next Start
+        parts = [_("{done}/{total} done").format(done=success, total=total)]
         if failed:
-            parts.append(f"{failed} failed")
+            parts.append(_("{n} failed").format(n=failed))
         if cancelled:
-            parts.append(f"{cancelled} cancelled")
+            parts.append(_("{n} cancelled").format(n=cancelled))
+        done = [j for j in self._batch if j.status == "Done" and j.out_size]
+        if done:
+            parts.append(f"{fmt_size(sum(j.file_size for j in done))} → "
+                         f"{fmt_size(sum(j.out_size for j in done))}")
         summary = "  •  ".join(parts)
         self.status_label.config(text=summary)
         self._refresh_button_state()
@@ -967,22 +1601,83 @@ class App:
             rates[self._batch[0].mode.value] = rate
             self.settings.set("eta_rates", rates)
             self.settings.save()
-        if self._hidden and self.tray:
-            self.tray.notify(summary, "Conversions finished")
         # Not after Cancel, nor for an empty batch (Start with everything already done).
+        if total and not cancelled:
+            self._announce_finish(summary.replace("  •  ", ", "))
+        if self._watch_waiting and not cancelled:     # new recordings came in meanwhile
+            self.root.after(2000, self._watch_start)
+        elif success and not failed and not cancelled and not self._watch_waiting:
+            self.root.after(1500, self._maybe_ask_rating)
         if self.when_done_var.get() != "nothing" and total and not cancelled:
             self._when_done_countdown(self.when_done_var.get())
+
+    def _announce_finish(self, summary):
+        """A notification when the user is in another app or the window is in the tray
+        (Narrator reads it out); the done sound when they are looking at the app."""
+        try:
+            away = self.root.focus_get() is None         # another app is active
+        except (KeyError, tk.TclError):                  # focus in a combobox's popup list
+            away = False
+        if self._hidden and self.tray:
+            self.tray.notify(summary, _("Conversions finished"))
+        elif away and tray.available():
+            self._brief_notification(summary)
+        else:
+            winui.done_sound()
+
+    STORE_REVIEW = "ms-windows-store://review/?ProductId=9P46DT0NLVWV"
+
+    def _maybe_ask_rating(self):
+        """Store version, once: after 10 successful conversions, ask for a rating (they
+        decide the app's place in Store searches). Only while the user is looking."""
+        try:
+            looking = not self._hidden and self.root.focus_get() is not None
+        except (KeyError, tk.TclError):
+            looking = False
+        if (not looking or self.is_running or self.settings.get("rating_asked")
+                or not updater.store_package()
+                or sum(e.result == "Done" for e in self.history.all()) < 10):
+            return
+        self.settings.set("rating_asked", True)        # asked once, whatever the answer
+        self.settings.save()
+        if messagebox.askyesno(
+                _("Enjoying TS-Converter?"),
+                _("A rating in the Microsoft Store helps other people find the app.") + "\n\n"
+                + _("Rate it now? (You won't be asked again.)")):
+            webbrowser.open(self.STORE_REVIEW)
+
+    def _brief_notification(self, message):
+        """Notifications come from a tray icon: show one for 30 s (it also leads back to
+        the app)."""
+        self._end_brief_notification()
+        t = tray.Tray(APP_NAME, on_show=lambda: self.root.after(0, self._show_from_tray),
+                      on_quit=lambda: self.root.after(0, self._quit_from_tray))
+        if not t.start():
+            winui.done_sound()
+            return
+        self._note_tray = t
+        self.root.after(700, lambda: t.notify(message, _("Conversions finished")))
+        self.root.after(30000, lambda: self._end_brief_notification(t))
+
+    def _end_brief_notification(self, only=None):
+        t = self._note_tray
+        if t is not None and (only is None or only is t):
+            t.stop()
+            self._note_tray = None
 
     def _when_done_countdown(self, action, seconds=60):
         """Sleep or shut down after the batch, with a minute to cancel."""
         self.when_done_var.set("nothing")        # once per choice: not again after waking up
-        what = "Shutting down" if action == "shutdown" else "Going to sleep"
+        what = (_("All conversions finished. Shutting down in {n} s…") if action == "shutdown"
+                else _("All conversions finished. Going to sleep in {n} s…"))
         win = tk.Toplevel(self.root)             # not transient: shows even if hidden in tray
-        win.title("Conversions finished")
+        win.title(_("Conversions finished"))
         win.attributes("-topmost", True)
         msg = ttk.Label(win, padding=(24, 20, 24, 8))
         msg.pack()
-        ttk.Button(win, text="Cancel", command=win.destroy).pack(pady=(0, 16))
+        cancel = ttk.Button(win, text=_("Cancel"), command=win.destroy)
+        cancel.pack(pady=(0, 16))
+        self._keyboard_dialog(win, cancel, on_enter=win.destroy)
 
         def tick(n):
             if not win.winfo_exists():
@@ -991,7 +1686,7 @@ class App:
                 win.destroy()
                 power_action(action)
                 return
-            msg.config(text=f"All conversions finished. {what} in {n} s…")
+            msg.config(text=what.format(n=n))
             win.after(1000, tick, n - 1)
         tick(seconds)
 
@@ -1004,6 +1699,7 @@ class App:
             if j.status == "Failed":
                 j.status = "Queued"
                 j.stage = ""
+                j.out_size = 0
                 j.error = None
                 j.error_full = None
                 j.progress_pct = 0
@@ -1036,8 +1732,8 @@ class App:
         if info is None:
             if manual:
                 messagebox.showinfo(
-                    "Check for updates",
-                    f"You're on the latest version (v{APP_VERSION}).",
+                    _("Check for updates"),
+                    _("You're on the latest version (v{version}).").format(version=APP_VERSION),
                 )
             return
         if (not manual) and info.version == self.settings.get("skip_update_version"):
@@ -1055,11 +1751,11 @@ class App:
             return
 
         choice = messagebox.askyesnocancel(
-            "Update available",
-            f"{APP_NAME} {info.tag} is available — you have v{APP_VERSION}.\n\n"
-            f"Yes — open the download page\n"
-            f"No — remind me later\n"
-            f"Cancel — skip this version",
+            _("Update available"),
+            _("{app} {new} is available — you have v{version}.").format(
+                app=APP_NAME, new=info.tag, version=APP_VERSION) + "\n\n"
+            + _("Yes — open the download page") + "\n" + _("No — remind me later") + "\n"
+            + _("Cancel — skip this version"),
         )
         if choice is True:
             webbrowser.open(info.url)
@@ -1069,18 +1765,19 @@ class App:
 
     def _offer_self_update(self, info):
         win = tk.Toplevel(self.root)
-        win.title("Update available")
-        win.geometry("470x230")
+        win.title(_("Update available"))
+        win.geometry(f"{self._px(470)}x{self._px(230)}")
         frame = ttk.Frame(win, padding=14)
         frame.pack(fill="both", expand=True)
 
         ttk.Label(
             frame, justify="left",
-            text=f"{APP_NAME} {info.tag} is available.\nYou have v{APP_VERSION}.",
+            text=_("{app} {new} is available.").format(app=APP_NAME, new=info.tag) + "\n"
+            + _("You have v{version}.").format(version=APP_VERSION),
         ).pack(anchor="w")
         size_txt = f"  ({fmt_size(info.setup_size)})" if info.setup_size else ""
-        status = ttk.Label(frame, foreground="#666",
-                           text=f"Installer: {info.setup_name}{size_txt}")
+        status = ttk.Label(frame, style="Muted.TLabel",
+                           text=_("Installer: {name}").format(name=info.setup_name) + size_txt)
         status.pack(anchor="w", pady=(6, 0))
         bar = ttk.Progressbar(frame, mode="determinate", maximum=100)
 
@@ -1094,7 +1791,7 @@ class App:
         def busy():
             # The installer closes the app, so never start it mid-conversion.
             if self.is_running:
-                status.config(text="Finish or cancel the running conversions first.")
+                status.config(text=_("Finish or cancel the running conversions first."))
                 set_buttons("normal")
             return self.is_running
 
@@ -1107,16 +1804,16 @@ class App:
             if not win.winfo_exists():
                 return
             if not ok:
-                status.config(text="Download failed. Try the download page instead.")
+                status.config(text=_("Download failed. Try the download page instead."))
                 set_buttons("normal")
                 return
             if info.setup_size and dest.stat().st_size != info.setup_size:
-                status.config(text="Downloaded file looks wrong (size mismatch).")
+                status.config(text=_("Downloaded file looks wrong (size mismatch)."))
                 set_buttons("normal")
                 return
             if busy():                      # a batch was started during the download
                 return
-            status.config(text="Starting installer — the app will close and reopen…")
+            status.config(text=_("Starting installer — the app will close and reopen…"))
             self.root.after(400, lambda: self._run_installer_and_quit(dest))
 
         def do_download():
@@ -1124,7 +1821,7 @@ class App:
                 return
             set_buttons("disabled")
             bar.pack(fill="x", pady=(10, 0))
-            status.config(text="Downloading…")
+            status.config(text=_("Downloading…"))
             dest = Path(tempfile.gettempdir()) / (info.setup_name or "TSConverter-setup.exe")
 
             def on_progress(read, total):
@@ -1135,9 +1832,11 @@ class App:
                 self.root.after(0, lambda: finish_dl(ok, dest))
             threading.Thread(target=work, daemon=True).start()
 
-        ttk.Button(btns, text="Download & install", command=do_download).pack(side="left")
-        ttk.Button(btns, text="Skip this version", command=do_skip).pack(side="right")
-        ttk.Button(btns, text="Later", command=win.destroy).pack(side="right", padx=6)
+        dl = ttk.Button(btns, text=_("Download & install"), command=do_download)
+        dl.pack(side="left")
+        ttk.Button(btns, text=_("Skip this version"), command=do_skip).pack(side="right")
+        ttk.Button(btns, text=_("Later"), command=win.destroy).pack(side="right", padx=6)
+        self._keyboard_dialog(win, dl)
 
     def _run_installer_and_quit(self, setup_path):
         try:
@@ -1157,6 +1856,7 @@ class App:
                 size = job.out_path.stat().st_size
         except OSError:
             pass
+        job.out_size = size if result.status.value == "Done" else 0    # the row shows it
         self.history.add(history.HistoryEntry(
             timestamp=time.strftime("%Y-%m-%d %H:%M:%S"),
             src=str(job.src),
@@ -1171,8 +1871,8 @@ class App:
     def show_history(self):
         entries = self.history.all()
         win = tk.Toplevel(self.root)
-        win.title("Conversion history")
-        win.geometry("900x460")
+        win.title(_("Conversion history"))
+        win.geometry(f"{self._px(900)}x{self._px(460)}")
 
         frame = ttk.Frame(win, padding=10)
         frame.pack(fill="both", expand=True)
@@ -1180,17 +1880,17 @@ class App:
         cols = ("when", "file", "result", "info", "length", "size")
         tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse")
         for key, label, width, anchor in (
-            ("when", "When", 140, "w"),
-            ("file", "File", 250, "w"),
-            ("result", "Result", 80, "w"),
-            ("info", "Encoder", 90, "w"),
-            ("length", "Length", 80, "e"),
-            ("size", "Output size", 100, "e"),
+            ("when", N_("When"), 140, "w"),
+            ("file", N_("File"), 250, "w"),
+            ("result", N_("Result"), 80, "w"),
+            ("info", N_("Encoder"), 90, "w"),
+            ("length", N_("Length"), 80, "e"),
+            ("size", N_("Output size"), 100, "e"),
         ):
-            tree.heading(key, text=label)
-            tree.column(key, width=width, anchor=anchor)
-        tree.tag_configure("Failed", foreground="#b00020")
-        tree.tag_configure("Done", foreground="#0a7d29")
+            tree.heading(key, text=_(label))
+            tree.column(key, width=self._px(width), anchor=anchor)
+        tree.tag_configure("Failed", foreground=PALETTE[self._theme]["failed"])
+        tree.tag_configure("Done", foreground=PALETTE[self._theme]["done"])
 
         rows: dict[str, history.HistoryEntry] = {}
         for i, e in enumerate(entries):
@@ -1210,8 +1910,8 @@ class App:
         sb.pack(side="right", fill="y")
 
         if not entries:
-            ttk.Label(frame, text="No conversions recorded yet.",
-                      foreground="#888").place(relx=0.5, rely=0.5, anchor="center")
+            ttk.Label(frame, text=_("No conversions recorded yet."),
+                      style="Muted.TLabel").place(relx=0.5, rely=0.5, anchor="center")
 
         def on_open(_e=None):
             sel = tree.selection()
@@ -1223,24 +1923,30 @@ class App:
             if entry.result == "Done" and entry.out and Path(entry.out).exists():
                 open_path(entry.out)
             elif entry.error:
-                self._show_text_dialog(f"Error — {Path(entry.src).name}", entry.error)
+                self._show_text_dialog(_("Error — {name}").format(name=Path(entry.src).name),
+                                       entry.error)
         tree.bind("<Double-1>", on_open)
+        tree.bind("<Return>", on_open)
+        if entries:
+            tree.focus(tree.get_children()[0])
+            tree.selection_set(tree.get_children()[0])
+        self._keyboard_dialog(win, tree)
 
         btns = ttk.Frame(win, padding=(10, 0, 10, 10))
         btns.pack(fill="x")
 
         def do_clear():
-            if messagebox.askyesno("Clear history", "Remove all history entries?"):
+            if messagebox.askyesno(_("Clear history"), _("Remove all history entries?")):
                 self.history.clear()
                 tree.delete(*tree.get_children())
                 rows.clear()
-        ttk.Button(btns, text="Clear history", command=do_clear).pack(side="left")
-        ttk.Button(btns, text="Close", command=win.destroy).pack(side="right")
+        ttk.Button(btns, text=_("Clear history"), command=do_clear).pack(side="left")
+        ttk.Button(btns, text=_("Close"), command=win.destroy).pack(side="right")
 
     def show_analytics(self):
         entries = self.history.all()
         if not entries:
-            messagebox.showinfo("Conversion analytics", "No conversions recorded yet.")
+            messagebox.showinfo(_("Conversion analytics"), _("No conversions recorded yet."))
             return
         done = [e for e in entries if e.result == "Done"]
         failed = [e for e in entries if e.result == "Failed"]
@@ -1310,7 +2016,8 @@ class App:
     def _update_totals(self):
         """Bottom bar: "12 files  •  38.4 GB  •  26:14:05" (lengths as they get probed)."""
         n = len(self.jobs)
-        parts = [f"{n} file{'' if n == 1 else 's'}", fmt_size(sum(j.file_size for j in self.jobs)),
+        parts = [_("1 file") if n == 1 else _("{n} files").format(n=n),
+                 fmt_size(sum(j.file_size for j in self.jobs)),
                  fmt_duration(sum(j.duration for j in self.jobs))] if n else []
         self.count_label.config(text="  •  ".join(p for p in parts if p))
 
@@ -1320,11 +2027,19 @@ class App:
         self._apply_thumbs_mode()
 
     def _apply_thumbs_mode(self):
+        """Row heights for the font size (sv_ttk sets them once, for its own size), and
+        the thumbnail column when thumbnails are on."""
+        style = ttk.Style()
+        try:
+            line = tkfont.nametofont(style.lookup("Treeview", "font") or "TkDefaultFont",
+                                     root=self.root).metrics("linespace")
+        except tk.TclError:
+            line = 15
+        style.configure("Treeview", rowheight=line + 3)
         if not self.show_thumbs_var.get():
             self.tree.configure(style="Treeview", show="headings")
             return
-        style = ttk.Style()
-        style.configure("Thumbs.Treeview", rowheight=self._THUMB_H + 8)
+        style.configure("Thumbs.Treeview", rowheight=max(self._THUMB_H + 8, line + 3))
 
         # Rows never have children: drop the expand-arrow slot, which otherwise pushes
         # the image ~20px right, past the #0 column into the File text.
@@ -1352,12 +2067,13 @@ class App:
 
     def show_gallery(self):
         if not self.jobs:
-            messagebox.showinfo("Thumbnail gallery", "Add some files to the list first.")
+            messagebox.showinfo(_("Thumbnail gallery"), _("Add some files to the list first."))
             return
         win = tk.Toplevel(self.root)
-        win.title("Thumbnail gallery")
-        win.geometry("740x540")
+        win.title(_("Thumbnail gallery"))
+        win.geometry(f"{self._px(740)}x{self._px(540)}")
         win._thumb_refs = []
+        self._keyboard_dialog(win)
 
         canvas = tk.Canvas(win, borderwidth=0, highlightthickness=0)
         vsb = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
@@ -1377,7 +2093,7 @@ class App:
             cell.grid(row=i // cols, column=i % cols, sticky="n")
             img_lbl = ttk.Label(cell, text="…", width=26, anchor="center")
             img_lbl.pack()
-            ttk.Label(cell, text=job.src.name, wraplength=200, anchor="center",
+            ttk.Label(cell, text=job.src.name, wraplength=self._px(200), anchor="center",
                       justify="center").pack(pady=(4, 0))
             labels[id(job)] = img_lbl
 
@@ -1386,14 +2102,14 @@ class App:
             if lbl is None or not win.winfo_exists():
                 return
             if not png:
-                lbl.config(text="(no preview)")
+                lbl.config(text=_("(no preview)"))
                 return
             try:
                 img = tk.PhotoImage(file=str(png))
                 win._thumb_refs.append(img)
                 lbl.config(image=img, text="")
             except Exception:
-                lbl.config(text="(no preview)")
+                lbl.config(text=_("(no preview)"))
         self._load_thumbs_async(jobs, 200, place, height=113)   # 16:9 box: even grid rows
 
     def _row_values(self, job: Job):
@@ -1401,22 +2117,23 @@ class App:
             pct = f"{job.progress_pct:.0f}%"
         else:
             pct = ""
-        status_text = job.stage or job.status
+        status_text = stage_text(job.stage) if job.stage else _(job.status)
         if job.status == "Failed" and job.error:
-            status_text = f"Failed: {job.error}"
+            status_text = _("Failed: {error}").format(error=job.error)
         elif job.status == "Done":
             tail = f" ({job.actually_used})" if job.actually_used and job.actually_used != "remux" else ""
-            status_text = "Done" + tail
+            status_text = _("Done") + tail + size_change(job.file_size, job.out_size)
         elif job.status == "Cancelled":
-            status_text = "Cancelled"
+            status_text = _("Cancelled")
         elif job.status == "Skipped":
-            status_text = "Skipped (output already exists)"
+            status_text = _("Skipped (output already exists)")
         speed_text = f"{job.speed:.1f}x" if job.speed > 0 and job.status == "Running" else ""
         eta_text = fmt_eta(job.eta_seconds) if job.status == "Running" else ""
         iid = str(id(job))
         return (
             self.tree.set(iid, "num") if self.tree.exists(iid) else "",   # set by _renumber
-            job.src.name,
+            _("{name} + {n} more (joined)").format(name=job.src.name, n=len(job.parts) - 1)
+            if job.parts else job.src.name,
             str(job.src.parent),
             fmt_size(job.file_size),
             fmt_duration(job.duration),
@@ -1454,7 +2171,7 @@ class App:
         self._sort = sort                    # None after a manual drag: no arrow
         for k, label in self._headings.items():
             arrow = (" ▼" if sort[1] else " ▲") if sort and sort[0] == k else ""
-            self.tree.heading(k, text=label + arrow)
+            self.tree.heading(k, text=_(label) + arrow)
         self._renumber()
         self._save_queue()
         if self.is_running:
@@ -1506,10 +2223,14 @@ class App:
             self.tree.item(iid, values=self._row_values(job), tags=(tag,) if tag else ())
 
     def _set_overall(self, pct):
-        self.root.after(0, lambda: self.overall_progress.config(value=pct))
+        self.root.after(0, lambda: self._show_progress(pct))
 
     def _refresh_button_state(self):
         self._update_totals()
+        if self.jobs:
+            self._empty.place_forget()
+        else:
+            self._empty.place(in_=self.tree, relx=0.5, rely=0.5, anchor="center")
         has_jobs = bool(self.jobs)
         self.start_btn.config(state="normal" if has_jobs and not self.is_running else "disabled")
         has_failed = any(j.status == "Failed" for j in self.jobs)
@@ -1522,10 +2243,11 @@ class App:
         job = self.job_by_iid.get(sel[0])
         if not job:
             return
-        if job.status == "Done" and job.out_path:
+        if job.status in FINISHED and job.out_path and job.out_path.exists():
             open_path(job.out_path)
         elif job.status == "Failed" and (job.error_full or job.error):
-            self._show_text_dialog(f"Error — {job.src.name}", job.error_full or job.error)
+            self._show_text_dialog(_("Error — {name}").format(name=job.src.name),
+                                   job.error_full or job.error)
 
     def _on_right_click(self, event):
         row = self.tree.identify_row(event.y)
@@ -1533,13 +2255,40 @@ class App:
             return
         if row not in self.tree.selection():     # keep a multi-selection for its actions
             self.tree.selection_set(row)
+        self._post_menu(row, event.x_root, event.y_root)
+
+    def _on_menu_key(self, _event):
+        """Shift+F10 / the Menu key: the right-click menu at the focused row."""
+        row = self.tree.focus() or next(iter(self.tree.selection()), "")
+        if not row:
+            return "break"
+        if row not in self.tree.selection():
+            self.tree.selection_set(row)
+        self.tree.see(row)
+        x, y, _w, h = self.tree.bbox(row, "file") or (0, 0, 0, 0)
+        self._post_menu(row, self.tree.winfo_rootx() + x + self._px(24),
+                        self.tree.winfo_rooty() + y + h)
+        return "break"
+
+    def _post_menu(self, row, x, y):
         job = self.job_by_iid.get(row)
         log_state = "normal" if (job and job.log_path and job.log_path.exists()) else "disabled"
         try:
             self.ctx_menu.entryconfigure("Open log", state=log_state)
         except tk.TclError:
             pass
-        self.ctx_menu.post(event.x_root, event.y_root)
+        self.ctx_menu.tk_popup(x, y)     # tk_popup, unlike post, takes the keyboard
+
+    def _move_selected(self, step):
+        """Alt+Up/Down: move the selected files one place; the list order is the
+        conversion order (as with dragging)."""
+        sel = set(self.tree.selection())
+        if not sel:
+            return "break"
+        self.jobs = move_picked(self.jobs, lambda j: str(id(j)) in sel, step)
+        self._apply_order()
+        self.tree.see(self.tree.focus() or next(iter(sel)))
+        return "break"
 
     def _on_tree_press(self, event):
         # Dragging works mid-batch too: files not started yet follow the new order.
@@ -1585,9 +2334,9 @@ class App:
         job = self.job_by_iid.get(sel[0])
         if not job or not job.log_path or not job.log_path.exists():
             messagebox.showinfo(
-                "Open log",
-                "No log is available for this file yet. "
-                "A log is written after each conversion attempt.",
+                _("Open log"),
+                _("No log is available for this file yet. A log is written after each "
+                  "conversion attempt."),
             )
             return
         open_path(job.log_path)
@@ -1605,15 +2354,16 @@ class App:
     def preview_selected(self):
         sel = self.tree.selection()
         if not sel:
-            messagebox.showinfo("Preview", "Select a file in the list first.")
+            messagebox.showinfo(_("Preview"), _("Select a file in the list first."))
             return
         job = self.job_by_iid.get(sel[0])
         if not job:
             return
         win = tk.Toplevel(self.root)
-        win.title(f"Preview — {job.src.name}")
-        lbl = ttk.Label(win, text="Extracting thumbnail…", padding=20)
+        win.title(_("Preview — {name}").format(name=job.src.name))
+        lbl = ttk.Label(win, text=_("Extracting thumbnail…"), padding=20)
         lbl.pack()
+        self._keyboard_dialog(win, on_enter=win.destroy)
 
         def work():
             png = thumbnail.extract_thumbnail(job.src)
@@ -1624,12 +2374,12 @@ class App:
         if not win.winfo_exists():
             return
         if not png:
-            lbl.config(text="No preview available (audio-only or unreadable).")
+            lbl.config(text=_("No preview available (audio-only or unreadable)."))
             return
         try:
             img = tk.PhotoImage(file=str(png))     # Tk 8.6 reads PNG natively
         except Exception:
-            lbl.config(text="Could not load preview image.")
+            lbl.config(text=_("Could not load preview image."))
             return
         win._thumb_ref = img                       # keep a reference alive
         lbl.config(image=img, text="")
@@ -1637,7 +2387,7 @@ class App:
     def inspect_selected(self):
         sel = self.tree.selection()
         if not sel:
-            messagebox.showinfo("Inspect", "Select a file in the list first.")
+            messagebox.showinfo(_("Inspect"), _("Select a file in the list first."))
             return
         job = self.job_by_iid.get(sel[0])
         if not job:
@@ -1681,23 +2431,38 @@ class App:
         except OSError as e:
             magic = f"\n\n(could not read file head: {e})\n"
 
-        self._show_text_dialog(f"Inspect — {job.src.name}", info + magic, mono=True)
+        self._show_text_dialog(_("Inspect — {name}").format(name=job.src.name), info + magic,
+                               mono=True)
 
     def _show_text_dialog(self, title, text, mono=False):
         win = tk.Toplevel(self.root)
         win.title(title)
-        win.geometry("760x460")
+        win.geometry(f"{self._px(760)}x{self._px(460)}")
         frame = ttk.Frame(win, padding=10)
         frame.pack(fill="both", expand=True)
-        font = ("Consolas", 9) if mono else "TkTextFont"   # tk.Text defaults to Courier
-        widget = tk.Text(frame, wrap="word", font=font)
+        if mono and not hasattr(self, "_mono_font"):     # Consolas 9 pt, at the text size
+            self._mono_font = tkfont.Font(root=self.root, family="Consolas",
+                                          size=round(9 * self._text_scale))
+            self._base_fonts[self._mono_font.name] = 9
+        font = self._mono_font if mono else "TkTextFont"   # tk.Text defaults to Courier
+        pal = PALETTE[self._theme]         # tk.Text isn't themed: white in the dark theme
+        widget = tk.Text(frame, wrap="word", font=font, borderwidth=0, padx=8, pady=6,
+                         background=pal["bg"], foreground=pal["text"])
         widget.insert("1.0", text)
         widget.config(state="disabled")
         sb = ttk.Scrollbar(frame, orient="vertical", command=widget.yview)
         widget.configure(yscrollcommand=sb.set)
         widget.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        ttk.Button(win, text="Close", command=win.destroy).pack(pady=(0, 10))
+        ttk.Button(win, text=_("Close"), command=win.destroy).pack(pady=(0, 10))
+        self._keyboard_dialog(win, widget, on_enter=win.destroy)
+
+    def _keyboard_dialog(self, win, first=None, on_enter=None):
+        """For the keyboard: focus starts in the dialog, Escape closes it, Enter confirms."""
+        win.bind("<Escape>", lambda e: win.destroy())
+        if on_enter is not None:
+            win.bind("<Return>", lambda e: on_enter())
+        win.after_idle(lambda: win.winfo_exists() and (first or win).focus_force())
 
     def show_whats_new(self, auto=False):
         """Help > What's new. auto=True: only on the first launch of a new version, then
@@ -1719,25 +2484,25 @@ class App:
         sections = sections[:2]         # newest 2: keeps the window on screen after a long gap
         if not sections:
             if not auto:
-                messagebox.showinfo("What's new", "Release notes aren't included in this build.\n\n"
-                                    "See https://github.com/tanumay-deb/TS-MP4-converter/releases")
+                messagebox.showinfo(_("What's new"), _("Release notes aren't included in this "
+                                    "build.") + "\n\n" + _("See {url}").format(
+                                    url="https://github.com/tanumay-deb/TS-MP4-converter/releases"))
             return
 
         win = tk.Toplevel(self.root)
-        win.title("What's new")
+        win.title(_("What's new"))
         win.transient(self.root)
         win.resizable(False, False)
         body = ttk.Frame(win, padding=(24, 20, 24, 16))
         body.pack(fill="both", expand=True)
-        base_font = tkfont.nametofont("TkDefaultFont").actual()
-        self._heading_font = tkfont.Font(family=base_font["family"],     # ref: Tk drops it on GC
-                                         size=base_font["size"] + 4, weight="bold")
-        self._bold_font = tkfont.Font(family=base_font["family"], size=base_font["size"],
-                                      weight="bold")
+        if not hasattr(self, "_heading_font"):      # refs: Tk drops a font nothing refers to
+            self._heading_font = self._font(self._body_font(), grow=6, weight="bold")
+            self._bold_font = self._font(self._body_font(), weight="bold")
         many = len(sections) > 1
-        ttk.Label(body, text="What's new" if many else f"What's new in version {APP_VERSION}",
+        ttk.Label(body, text=_("What's new") if many
+                  else _("What's new in version {version}").format(version=APP_VERSION),
                   font=self._heading_font).pack(anchor="w", pady=(0, 12))
-        ok = ttk.Button(body, text="Got it", command=win.destroy,
+        ok = ttk.Button(body, text=_("Got it"), command=win.destroy,
                         style="Accent.TButton" if _HAS_SVTTK else "TButton")
         ok.pack(side="bottom", anchor="e", pady=(16, 0))
         # The notes scroll when taller than the screen allows: two versions' notes pushed
@@ -1749,13 +2514,14 @@ class App:
         row = 0
         for version, items in sections:
             if many:
-                ttk.Label(notes, text=f"Version {version}", font=self._bold_font).grid(
+                ttk.Label(notes, text=_("Version {version}").format(version=version),
+                          font=self._bold_font).grid(
                     row=row, column=0, columnspan=2, sticky="w", pady=(8 if row else 0, 2))
                 row += 1
             for item in items:                          # bullet column = hanging indent
                 ttk.Label(notes, text="•").grid(row=row, column=0, sticky="nw", padx=(0, 8),
                                                 pady=3)
-                ttk.Label(notes, text=item, wraplength=440, justify="left").grid(
+                ttk.Label(notes, text=item, wraplength=self._px(440), justify="left").grid(
                     row=row, column=1, sticky="w", pady=3)
                 row += 1
         notes.update_idletasks()
@@ -1782,29 +2548,30 @@ class App:
 
     def _show_about(self):
         hw = working_hw_encoders()
-        hw_text = ", ".join(hw) if hw else "none detected"
+        hw_text = ", ".join(hw) if hw else _("none detected")
         try:
             logs_path = str(get_logs_dir())
         except Exception:
             logs_path = "(unavailable)"
         msg = (
-            f"{APP_NAME}\nVersion {APP_VERSION}\n\n"
+            f"{APP_NAME}\n" + _("Version {version}").format(version=APP_VERSION) + "\n\n"
             f"Python {sys.version.split()[0]}\n"
             f"Drag-and-drop: {'enabled' if _HAS_DND else 'disabled (pip install tkinterdnd2)'}\n"
             f"Modern theme: {'enabled' if _HAS_SVTTK else 'disabled (pip install sv-ttk)'}\n"
-            f"Hardware encoders: {hw_text}\n\n"
+            + _("Hardware encoders: {encoders}").format(encoders=hw_text) + "\n\n"
             f"Config: {Settings.PATH}\n"
             f"Logs:   {logs_path}"
         )
-        messagebox.showinfo("About", msg)
+        messagebox.showinfo(_("About"), msg)
 
     def _queue_path(self) -> Path:
         return get_config_dir() / "queue.json"
 
     def _save_queue(self):
         pending = [
-            {"src": str(j.src), "status": j.status}
-            for j in self.jobs if j.status not in ("Done", "Skipped")
+            {"src": str(j.src), "status": j.status,
+             **({"parts": [str(p) for p in j.parts]} if j.parts else {})}
+            for j in self.jobs if j.status not in (*FINISHED, "Skipped")
         ]
         path = self._queue_path()
         try:
@@ -1833,19 +2600,23 @@ class App:
         except (OSError, json.JSONDecodeError):
             self._clear_queue_file()
             return
-        files = data.get("files", []) if isinstance(data, dict) else []
-        valid = [f["src"] for f in files
-                 if isinstance(f, dict) and f.get("src") and os.path.isfile(f["src"])]
-        if not valid:
+        files = [f for f in (data.get("files", []) if isinstance(data, dict) else [])
+                 if isinstance(f, dict) and f.get("src")]
+        valid = [f["src"] for f in files if not f.get("parts") and os.path.isfile(f["src"])]
+        joined = [f["parts"] for f in files if isinstance(f.get("parts"), list)
+                  and len(f["parts"]) > 1 and all(os.path.isfile(p) for p in f["parts"])]
+        if not valid and not joined:
             self._clear_queue_file()
             return
-        n = len(valid)
+        n = len(valid) + len(joined)
         if messagebox.askyesno(
-            "Restore previous queue",
-            f"Found {n} file(s) from a previous session that didn't finish.\n\n"
-            f"Restore them to the queue?",
+            _("Restore previous queue"),
+            _("Found {n} file(s) from a previous session that didn't finish.").format(n=n)
+            + "\n\n" + _("Restore them to the queue?"),
         ):
             self._add_paths(valid)
+            for parts in joined:
+                self._add_joined([Path(p) for p in parts])
         else:
             self._clear_queue_file()
 
@@ -1854,6 +2625,7 @@ class App:
         self.settings.save()
 
     def _hide_to_tray(self):
+        self._end_brief_notification()        # one tray icon at a time
         if self.tray is None:
             self.tray = tray.Tray(
                 APP_NAME,
@@ -1871,6 +2643,7 @@ class App:
         self._hidden = False
         self.root.deiconify()
         self.root.lift()
+        self._end_brief_notification()
         if self.tray:
             self.tray.stop()       # pystray icons don't reliably re-run; recreate next time
             self.tray = None
@@ -1894,8 +2667,8 @@ class App:
                 and tray.available() and self._hide_to_tray()):
             return
         if self.is_running:
-            if not messagebox.askokcancel("Quit",
-                                          "A conversion is running. Cancel and quit?"):
+            if not messagebox.askokcancel(_("Quit"),
+                                          _("A conversion is running. Cancel and quit?")):
                 self._tray_quit = False
                 return
             self.queue.cancel()
@@ -1903,9 +2676,12 @@ class App:
         if self.tray:
             self.tray.stop()
             self.tray = None
+        self._end_brief_notification()
         try:
-            self.settings.set("geometry", self.root.geometry().split("+")[0].split("-")[0])
-            self.settings.set("col_widths", {c: self.tree.column(c, "width")
+            # Saved at 100% scaling (and text size, for the columns), like the defaults.
+            w, h = (int(v) for v in self.root.geometry().split("+")[0].split("-")[0].split("x"))
+            self.settings.set("geometry", f"{round(w / self._dpi)}x{round(h / self._dpi)}")
+            self.settings.set("col_widths", {c: round(self.tree.column(c, "width") / self._scale)
                                              for c in self.tree["columns"]})
             self.settings.save()
             self._save_queue()
@@ -2010,22 +2786,51 @@ def run_selftest() -> int:
 _ONE_COPY = "Local\\TSConverter" + ("" if getattr(sys, "frozen", False) else ".dev")
 
 
-def first_copy() -> bool:
-    """Windows: claim the single-copy mutex. If another copy holds it, ask that copy to come
-    to the front and return False. Other systems allow several copies."""
+def hand_over(paths) -> None:
+    """Leave files ("Open with", "Send to") for the copy that is open: it adds them when
+    told to come forward (take_handed_over). One file per start, so starts can't clash."""
+    folder = get_config_dir() / "incoming"
+    folder.mkdir(exist_ok=True)
+    storage.write_json(folder / f"{time.time_ns()}-{os.getpid()}.json",    # sorts by time
+                       [os.path.abspath(p) for p in paths])
+
+
+def take_handed_over() -> list:
+    """The files other starts left for this copy, oldest first; each is read once."""
+    folder, paths = get_config_dir() / "incoming", []
+    for f in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            paths += [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
+        except (OSError, ValueError):
+            pass
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    return paths
+
+
+def first_copy(files=()) -> bool:
+    """Windows: claim the single-copy mutex. If another copy holds it, hand it the files
+    this start was given, ask it to come to the front and return False. Other systems
+    allow several copies."""
     if os.name != "nt":
         return True
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW(None, False, _ONE_COPY)        # never closed: held until this copy exits
     if ctypes.get_last_error() != 183:              # ERROR_ALREADY_EXISTS
         return True
+    if files:
+        hand_over(files)
     ctypes.windll.user32.AllowSetForegroundWindow(-1)   # let the open copy take the focus
     k32.SetEvent(k32.CreateEventW(None, False, False, _ONE_COPY + ".Show"))
     return False
 
 
 def watch_for_second_copy(app):
-    """Bring the window to the front (also out of the tray) when the app is started again."""
+    """Bring the window to the front (also out of the tray) when the app is started again,
+    and add the files that start was given."""
     if os.name != "nt":
         return
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -2035,20 +2840,31 @@ def watch_for_second_copy(app):
         if k32.WaitForSingleObject(event, 0) == 0:   # WAIT_OBJECT_0: another copy was started
             app._show_from_tray()
             app.root.focus_force()
+            files = take_handed_over()
+            if files:
+                app._add_videos(files)
         app.root.after(500, poll)
     poll()
 
 
 def main():
-    if "--selftest" in sys.argv[1:]:
+    args = sys.argv[1:]
+    if "--selftest" in args:
         sys.exit(run_selftest())
-    if not first_copy():
-        return                       # the open copy comes to the front instead
+    # Files from "Open with", "Send to" or dropped on the app's icon.
+    files = [a for a in args if not a.startswith("--")]
+    if not first_copy(files):
+        return                       # the open copy comes to the front and adds them instead
+    winui.make_dpi_aware()           # before the first window: sharp text on scaled screens
     if _HAS_DND:
         root = TkinterDnD.Tk()
     else:
         root = tk.Tk()
-    watch_for_second_copy(App(root))
+    app = App(root)
+    watch_for_second_copy(app)
+    files += take_handed_over()      # left by a start that raced this copy's start
+    if files:
+        root.after(400, lambda: app._add_videos(files))
     root.mainloop()
 
 

@@ -4,6 +4,27 @@ All notable changes to this project. Releases are also published (with installer
 on the [Releases](https://github.com/tanumay-deb/TS-MP4-converter/releases) page.
 
 ## Unreleased
+- "Convert to" presets: a fast copy to MP4, a smaller MP4 (H.265), an MP4 for phones (720p),
+  the smallest MP4 (AV1) or MP3. "Custom…" shows every choice.
+- New choices for re-encoding: H.265 and AV1, five quality levels, a size each file must fit
+  in, and a resolution (1080p, 720p, 480p).
+- Join a recording's parts into one file: select them, then Convert > Join (Ctrl+J).
+- Watch a folder (Settings): new recordings there convert by themselves.
+- Open videos from Explorer with "Open with" or "Send to", also while the app is open.
+- Files you converted before are marked, and Start leaves them alone ("Convert again" redoes
+  one).
+- Each converted file shows its new size and the change, for example "1.2 GB (-74%)".
+- A notification, or a sound, when a batch finishes. Progress also shows on the taskbar
+  button and in the window title.
+- In German, Spanish, Hindi and Portuguese too (Settings > Language). The translations are
+  machine-made: corrections are welcome.
+- Every action works from the keyboard: Shift+F10 or the Menu key opens the right-click
+  menu, Alt+Up/Down moves files, and the menus list the shortcuts.
+- Easier to read: clearer colours in the dark theme, a text size setting, and sharp text on
+  screens scaled above 100%.
+- The theme can follow Windows (Settings > Theme > Same as Windows).
+- An empty list says what to do, and the controls wrap onto another line instead of being
+  cut off in a narrow window.
 - Starting the app while it's already open brings the open window to the front (also
   out of the tray) instead of opening a second copy.
 

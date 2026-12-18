@@ -43,3 +43,6 @@ Issues = "https://github.com/tanumay-deb/TS-MP4-converter/issues"
 py-modules = ["app", "converter"]
 # Listing py-modules turns off package auto-discovery, so packages must be listed too.
 packages = ["tsconverter", "tsconverter.media"]
+
+[tool.setuptools.package-data]
+tsconverter = ["locales/*.json"]          # interface translations (tsconverter/i18n.py)

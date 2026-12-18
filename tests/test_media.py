@@ -78,7 +78,7 @@ def test_audio_tracks_without_ffprobe_read_ffmpegs_summary(monkeypatch):
 
 
 def test_hwaccel_lists_only_encoders_that_run(monkeypatch):
-    hwaccel._WORKING_CACHE = None
+    hwaccel._WORKING_CACHE.clear()
     monkeypatch.setattr(hwaccel.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hwaccel, "_encoder_runs", lambda enc: enc == "h264_qsv")
     assert hwaccel.working_hw_encoders(force=True) == ["h264_qsv"]
@@ -97,7 +97,7 @@ def test_hwaccel_test_frame_is_big_enough_for_gpu_encoders(monkeypatch):
 
 
 def test_hwaccel_falls_back_to_libx264_when_none_work(monkeypatch):
-    hwaccel._WORKING_CACHE = None
+    hwaccel._WORKING_CACHE.clear()
     monkeypatch.setattr(hwaccel.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hwaccel, "_encoder_runs", lambda enc: False)
     assert hwaccel.working_hw_encoders(force=True) == []
@@ -105,7 +105,7 @@ def test_hwaccel_falls_back_to_libx264_when_none_work(monkeypatch):
 
 
 def test_hwaccel_macos_includes_videotoolbox(monkeypatch):
-    hwaccel._WORKING_CACHE = None
+    hwaccel._WORKING_CACHE.clear()
     monkeypatch.setattr(hwaccel.platform, "system", lambda: "Darwin")
     seen = []
     monkeypatch.setattr(hwaccel, "_encoder_runs", lambda enc: seen.append(enc) or True)

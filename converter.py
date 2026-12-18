@@ -20,7 +20,8 @@ from tsconverter.media.ffmpeg import (  # noqa: F401  (re-exported)
     FFPROBE_PATH,
 )
 from tsconverter.media import procctl
-from tsconverter.media.handlers import get_handler
+from tsconverter.media.handlers import VideoOptions, get_handler
+from tsconverter.media.hwaccel import CPU_ENCODERS
 from tsconverter.media.probe import detect_ts_offset, probe as probe_media
 from tsconverter.models import (  # noqa: F401  (re-exported for compatibility)
     CancelledError,
@@ -243,6 +244,10 @@ def _discard(path: Optional[Path]) -> None:
         pass
 
 
+# A failed re-encode on these isn't retried: they already are the CPU fallback.
+CPU_VIDEO_ENCODERS = {*CPU_ENCODERS.values(), "libvpx-vp9"}
+
+
 class _Ctx:
     """Engine-internal mutable state for one conversion.
 
@@ -257,6 +262,10 @@ class _Ctx:
         self.conflict = req.conflict
         self.out_format = req.out_format
         self.audio_tracks = req.audio_tracks
+        self.video_codec = req.video_codec
+        self.quality = req.quality
+        self.max_height = req.max_height
+        self.parts = tuple(req.parts)
         self.duration = req.duration
         self.out_path: Optional[Path] = None
         self.stage = ""
@@ -267,6 +276,7 @@ class _Ctx:
         self.actually_used: Optional[str] = None
         self.log_lines: list = []
         self.pause_event = None      # threading.Event; set => suspend running ffmpeg
+        self.cleanup: list = []      # temporary files to delete afterwards
 
 
 class Converter:
@@ -312,7 +322,8 @@ class Converter:
         started_at = time.time()
         ctx.log_lines = [
             f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} ===",
-            f"Source:   {ctx.src}",
+            f"Source:   {ctx.src}" + (f" + {len(ctx.parts) - 1} more parts, joined"
+                                       if ctx.parts else ""),
             f"Mode:     {ctx.mode.value}",
             f"Conflict: {ctx.conflict.value}",
         ]
@@ -330,16 +341,26 @@ class Converter:
             if not ctx.duration:
                 ctx.stage = "Probing"
                 emit()
-                d = probe_duration(ctx.src)
+                d = sum(probe_duration(p) or 0 for p in ctx.parts or (ctx.src,))
                 if d:
                     ctx.duration = d
             ctx.log_lines.append(f"Duration: {ctx.duration:.1f}s")
 
             handler = get_handler(ctx.out_format)
             ctx.log_lines.append(f"Format:   {handler.id} ({handler.kind})")
+            if handler.expects_video() and (ctx.max_height or ctx.quality.startswith("size:")):
+                # Resizing and fitting a size need a re-encode; a copy would ignore them.
+                ctx.mode = Mode.REENCODE
+            if handler.expects_video() and ctx.mode != Mode.REMUX:
+                ctx.log_lines.append(f"Re-encode as: {ctx.video_codec}, quality {ctx.quality}"
+                                     + (f", max {ctx.max_height}p" if ctx.max_height else ""))
 
             ctx.out_dir.mkdir(parents=True, exist_ok=True)
-            final_path = resolve_output_path(ctx.src, ctx.out_dir, ctx.conflict, handler.ext,
+            # A joined file is "<first part> (joined)": converting that part alone, now or
+            # later, must not take or replace its name.
+            name = ctx.src.with_name(f"{ctx.src.stem} (joined){ctx.src.suffix}") if ctx.parts \
+                else ctx.src
+            final_path = resolve_output_path(name, ctx.out_dir, ctx.conflict, handler.ext,
                                              request.queued_sources)
             if final_path is None:
                 raise _OutputExists()
@@ -427,6 +448,8 @@ class Converter:
         completed_at = time.time()
         if status == JobStatus.DONE:
             ctx.log_lines.append(f"Done in {completed_at - started_at:.1f}s")
+        for tmp in ctx.cleanup:
+            _discard(tmp)
         log_path = write_log(ctx.log_lines, ctx.src.stem)
 
         return ConversionResult(
@@ -445,8 +468,9 @@ class Converter:
         )
 
     def _input_cmd(self, ctx):
-        """Common input side: error-tolerant flags, junk-header skip, -i src."""
-        in_opts = ts_input_opts(ctx.src)
+        """Common input side: error-tolerant flags, junk-header skip, -i src (or every
+        joined part, see _join_input)."""
+        in_opts = [] if ctx.parts else ts_input_opts(ctx.src)
         if in_opts:
             ctx.log_lines.append(
                 f"Junk header detected — skipping {in_opts[1]} bytes, forcing mpegts demuxer"
@@ -457,9 +481,21 @@ class Converter:
             "-fflags", "+genpts+igndts+discardcorrupt",
             "-analyzeduration", "100M",
             "-probesize", "100M",
-            *in_opts,
-            "-i", str(ctx.src),
+            *(self._join_input(ctx) if ctx.parts else [*in_opts, "-i", str(ctx.src)]),
         ]
+
+    @staticmethod
+    def _join_input(ctx) -> list:
+        """Input args reading the parts one after another. MPEG-TS parts are joined byte
+        for byte (the concat protocol), as recorders split one stream into them; other
+        containers go through the concat demuxer, which needs the same codecs in each."""
+        if all(p.suffix.lower() in (".ts", ".m2ts", ".mts") for p in ctx.parts):
+            return ["-i", "concat:" + "|".join(str(p) for p in ctx.parts)]
+        lines = "".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in ctx.parts)
+        listing = Path(tempfile.gettempdir()) / f"tsconverter-join-{os.getpid()}-{id(ctx)}.txt"
+        listing.write_text(lines, encoding="utf-8")
+        ctx.cleanup.append(listing)
+        return ["-f", "concat", "-safe", "0", "-i", str(listing)]
 
     @staticmethod
     def _output_tail(out_path):
@@ -474,11 +510,14 @@ class Converter:
         ctx.actually_used = "remux"
 
     def _reencode(self, ctx, on_update, cancel_event, handler, prefer_hw=None):
+        video = VideoOptions(codec=ctx.video_codec, quality=ctx.quality,
+                             max_height=ctx.max_height, duration=ctx.duration,
+                             audio_tracks=len(ctx.audio_tracks or ()) or 1)
         out_args, used = handler.reencode_out_args(
-            self.prefer_hw if prefer_hw is None else prefer_hw)
+            self.prefer_hw if prefer_hw is None else prefer_hw, video)
         cmd = (self._input_cmd(ctx) + _pick_audio(out_args, ctx.audio_tracks)
                + self._output_tail(ctx.out_path))
-        is_hw = handler.kind == "video" and used not in ("libx264", "libvpx-vp9")
+        is_hw = handler.kind == "video" and used not in CPU_VIDEO_ENCODERS
         if handler.kind == "video":
             stage = f"Re-encoding ({'GPU: ' + used if is_hw else 'CPU'})"
         else:
