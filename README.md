@@ -234,13 +234,17 @@ tests/                       # pytest suite
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
+Signing starts with the first release after SignPath approves the project.
+
 - Committers and reviewers: [tanumay-deb](https://github.com/tanumay-deb)
 - Approvers: [tanumay-deb](https://github.com/tanumay-deb)
 
 ## 🔒 Privacy
 
-TS-Converter collects no data. The only thing it does online by itself is ask GitHub for
-the latest version at startup (turn this off with Help → Check for updates on startup).
+TS-Converter collects no data. It goes online by itself in only two cases: at startup it
+asks GitHub for the latest version (turn this off with Help → Check for updates on startup),
+and after you uninstall the version from the GitHub installer, it opens the feedback form in
+your browser with the app version filled in. Your answers are sent only if you press Submit.
 Anything else happens only when you ask: downloading an update, opening the feedback form
 or opening the Microsoft Store.
 
