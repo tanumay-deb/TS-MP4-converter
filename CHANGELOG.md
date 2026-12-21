@@ -3,7 +3,7 @@
 All notable changes to this project. Releases are also published (with installers)
 on the [Releases](https://github.com/tanumay-deb/TS-MP4-converter/releases) page.
 
-## Unreleased
+## v1.8.0
 - "Convert to" presets: a fast copy to MP4, a smaller MP4 (H.265), an MP4 for phones (720p),
   the smallest MP4 (AV1) or MP3. "Custom…" shows every choice.
 - New choices for re-encoding: H.265 and AV1, five quality levels, a size each file must fit

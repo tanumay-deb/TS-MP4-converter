@@ -69,7 +69,7 @@ except ImportError:
     _HAS_SVTTK = False
 
 APP_NAME = "TS to MP4 Converter"
-APP_VERSION = "1.7.9"
+APP_VERSION = "1.8.0"
 SAME_AS_SOURCE = "(same folder as source)"      # a settings value; shown through _()
 
 # Status and note colours per theme. Each reaches 4.5:1 against its theme's background
