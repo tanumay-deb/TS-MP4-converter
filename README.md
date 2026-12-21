@@ -241,7 +241,8 @@ Signing starts with the first release after SignPath approves the project.
 
 ## 🔒 Privacy
 
-TS-Converter collects no data. It goes online by itself in only two cases: at startup it
+TS-Converter collects no data, except what you choose to send in the feedback form.
+It goes online by itself in only two cases: at startup it
 asks GitHub for the latest version (turn this off with Help → Check for updates on startup),
 and after you uninstall the version from the GitHub installer, it opens the feedback form in
 your browser with the app version filled in. Your answers are sent only if you press Submit.
