@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
@@ -369,7 +370,10 @@ class Converter:
             ctx.log_lines.append(f"Output:   {final_path}")
             # ffmpeg writes a .part file that replaces final_path only once verified,
             # so a failed or cancelled run never destroys an existing file (Overwrite).
-            ctx.out_path = final_path.with_name(f"{final_path.stem}.part{final_path.suffix}")
+            # Tagged with final_path: a plain "clip.part.mp4" could be the output of
+            # "clip.part.ts", or a file of the user's, and ffmpeg -y would replace it.
+            tag = f"{zlib.crc32(_key(final_path).encode('utf-8')):08x}"
+            ctx.out_path = final_path.with_name(f"{final_path.stem}.{tag}.part{final_path.suffix}")
 
             if cancel_event.is_set():
                 raise CancelledError()

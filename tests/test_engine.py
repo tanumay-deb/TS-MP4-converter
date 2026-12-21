@@ -425,3 +425,15 @@ def test_fit_to_size_counts_every_kept_audio_track(tmp_path, monkeypatch):
     c.Converter(prefer_hw=False)._reencode(ctx, None, threading.Event(), H.get_handler("mp4"))
     two = H.VideoOptions(quality="size:700", duration=3600.0, audio_tracks=2).video_kbps()
     assert cmds[0][cmds[0].index("-b:v") + 1] == f"{two}k"
+
+
+def test_the_temporary_file_never_replaces_a_file_of_its_name(tmp_path, monkeypatch):
+    """"clip.part.mp4" may be the output of "clip.part.ts", or a file of the user's."""
+    monkeypatch.setattr(c, "get_logs_dir", lambda: tmp_path)
+    src = tmp_path / "clip.mkv"
+    _make_clip(src)
+    mine = tmp_path / "clip.part.mp4"
+    mine.write_bytes(b"not ours")
+    result = c.Converter(prefer_hw=False).convert(ConversionRequest(src=src, out_dir=tmp_path))
+    assert result.status == JobStatus.DONE and result.out_path == tmp_path / "clip.mp4"
+    assert mine.read_bytes() == b"not ours"

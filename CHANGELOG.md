@@ -30,6 +30,9 @@ on the [Releases](https://github.com/tanumay-deb/TS-MP4-converter/releases) page
 - Inspect no longer freezes the window while a slow or sleeping drive answers.
 - A badly damaged recording no longer fills memory and its log with ffmpeg's error lines:
   the last 2,000 are kept.
+- "Audio tracks…" no longer freezes the window while it reads many selected files.
+- Fixed: converting "name.ts" could replace a file called "name.part.mp4" next to it, such
+  as the converted "name.part.ts".
 
 ## v1.7.9
 - Fixed: "Audio tracks…" on several files at once could leave a file with no sound, or

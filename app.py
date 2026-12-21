@@ -339,18 +339,20 @@ def batch_eta(jobs, now: float, workers: int, prior_rate: float = 0.0) -> float:
     return max(ends)
 
 
-def same_audio_tracks(jobs, langs) -> list:
-    """The jobs whose audio tracks have these languages, in this order. A track number
-    picked from one file's list means the same track only in those: in the others it is
-    another language, or missing, which left the video with no sound at all."""
-    return [j for j in jobs if [t["lang"] for t in audio_tracks(j.src)] == langs]
+def same_audio_tracks(jobs, all_tracks) -> list:
+    """The jobs whose audio tracks (all_tracks: each job's, read beforehand) have the first
+    job's languages in the same order. A track number picked from one file's list means the
+    same track only in those: in the others it is another language, or missing, which left
+    the video with no sound at all."""
+    langs = [t["lang"] for t in all_tracks[0]]
+    return [j for j, tracks in zip(jobs, all_tracks) if [t["lang"] for t in tracks] == langs]
 
 
 def finished_recordings(folder, since, last_seen, now, quiet=20) -> tuple:
     """Videos in folder (and below) that are new since `since` and done being written:
     same size and time as at the previous scan, untouched for `quiet` seconds. Returns
     (ready paths, this scan's {path: (size, mtime)} for the next call). Our own
-    in-progress outputs ("name.part.mp4") never count."""
+    in-progress outputs ("name.1a2b3c4d.part.mp4") never count."""
     seen, ready = {}, []
     for p in find_videos([folder]):
         if ".part." in os.path.basename(p):
@@ -1279,7 +1281,20 @@ class App:
         jobs = [self.job_by_iid[i] for i in self.tree.selection() if i in self.job_by_iid]
         if not jobs:
             return
-        tracks = audio_tracks(jobs[0].src)
+        # Every file is read first, in the background: one by one on the window's thread
+        # (when OK was pressed) froze it with many files selected.
+        self.root.config(cursor="watch")
+        found = {}
+
+        def ready(job, tracks):
+            found[id(job)] = tracks or []
+            if len(found) == len(jobs):
+                self.root.config(cursor="")
+                self._audio_tracks_dialog(jobs, [found[id(j)] for j in jobs])
+        self._in_background(jobs, lambda j: audio_tracks(j.src), ready)
+
+    def _audio_tracks_dialog(self, jobs, all_tracks):
+        tracks = all_tracks[0]
         if len(tracks) < 2:
             messagebox.showinfo(_("Audio tracks"), (
                 _("{name} has one audio track.") if tracks
@@ -1312,7 +1327,7 @@ class App:
             if not keep:
                 messagebox.showinfo(_("Audio tracks"), _("Tick at least one track."), parent=win)
                 return
-            same = [jobs[0]] + same_audio_tracks(jobs[1:], [t["lang"] for t in tracks])
+            same = same_audio_tracks(jobs, all_tracks)
             for j in same:
                 j.audio_tracks = None if len(keep) == len(tracks) else keep
             win.destroy()

@@ -7,10 +7,9 @@ import app
 from tsconverter.models import Job
 
 
-def test_pick_goes_only_to_files_with_the_same_tracks(monkeypatch):
+def test_pick_goes_only_to_files_with_the_same_tracks():
     langs = {"a.ts": ["jpn", "eng"], "b.ts": ["jpn", "eng"], "c.ts": ["jpn"],
              "d.ts": ["eng", "jpn"], "e.ts": []}                # e: couldn't be read
-    monkeypatch.setattr(app, "audio_tracks",
-                        lambda src: [{"lang": lang} for lang in langs[Path(src).name]])
     jobs = [Job(src=Path(name), out_dir=Path(".")) for name in langs]
-    assert [j.src.name for j in app.same_audio_tracks(jobs, ["jpn", "eng"])] == ["a.ts", "b.ts"]
+    tracks = [[{"lang": lang} for lang in langs[j.src.name]] for j in jobs]
+    assert [j.src.name for j in app.same_audio_tracks(jobs, tracks)] == ["a.ts", "b.ts"]
