@@ -1163,7 +1163,8 @@ class App:
         """Every 15 s: look for finished recordings in the watched folder (on a worker
         thread: a big folder takes a while), then add and convert them."""
         folder = self.settings.get("watch_folder")
-        if folder and not self._watch_busy and os.path.isdir(folder):
+        # No isdir() here: on a share that is offline it takes 20 s, freezing the window.
+        if folder and not self._watch_busy:
             self._watch_busy = True
             since, seen = float(self.settings.get("watch_since") or 0), dict(self._watch_seen)
 
@@ -1253,6 +1254,9 @@ class App:
 
     def convert_again(self):
         """Queue finished files again (converted before, done or skipped)."""
+        if self.is_running:     # the batch frees its output names by out_path, cleared here
+            messagebox.showinfo(_("Convert again"), _("Wait until the conversions finish."))
+            return
         for iid in self.tree.selection():
             j = self.job_by_iid.get(iid)
             if j and j.status in (*FINISHED, "Skipped"):

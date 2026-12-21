@@ -77,7 +77,9 @@ def video_args(opts: VideoOptions, prefer_hw: bool, hvc1: bool = False,
     q = _QUALITY.get(enc, (None,) * 5)[LEVELS.index(opts.quality) if opts.quality in LEVELS else 2]
     if kbps:
         args += {"nvenc": ["-rc", "vbr"], "amf": ["-rc", "vbr_peak"]}.get(family, [])
-        args += ["-b:v", f"{kbps}k", "-maxrate", f"{kbps * 3 // 2}k", "-bufsize", f"{kbps * 2}k"]
+        args += ["-b:v", f"{kbps}k"]
+        if enc != "libsvtav1":      # SVT-AV1 refuses a peak limit outside its CRF mode
+            args += ["-maxrate", f"{kbps * 3 // 2}k", "-bufsize", f"{kbps * 2}k"]
     elif q is not None:
         args += {"nvenc": ["-cq", str(q), "-rc", "vbr"], "qsv": ["-global_quality", str(q)],
                  "amf": ["-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q)],

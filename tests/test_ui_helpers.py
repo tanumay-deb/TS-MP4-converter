@@ -117,6 +117,8 @@ def test_watch_takes_new_recordings_once_they_stop_growing(tmp_path):
     assert str(new) not in ready                     # unchanged, but only for 5 s
     ready, _ = app.finished_recordings(tmp_path, since, seen, later)
     assert str(new) in ready
+    # A folder that is gone or offline lists nothing (the window no longer checks first).
+    assert app.finished_recordings(str(tmp_path / "offline"), since, seen, later) == ([], {})
 
 
 def test_watch_converts_each_file_once_even_after_the_history_is_cleared():

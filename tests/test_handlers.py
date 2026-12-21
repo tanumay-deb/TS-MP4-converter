@@ -108,3 +108,12 @@ def test_fit_to_size_and_resize(monkeypatch):
     assert "min(720,ih)" in args[args.index("-vf") + 1]
     # Length unknown: no bitrate to aim for, so the Balanced quality instead.
     assert H.VideoOptions(quality="size:700").video_kbps() == 0
+
+
+def test_fit_to_size_gives_svt_av1_no_peak_limit(monkeypatch):
+    # SVT-AV1 refuses -maxrate outside its CRF mode ("bad parameter"): every file failed.
+    opts = H.VideoOptions(codec="av1", quality="size:700", duration=3600)
+    for enc, peak in (("libsvtav1", False), ("libx264", True)):
+        monkeypatch.setattr(H, "best_encoder", lambda codec="h264", prefer_hw=True, e=enc: e)
+        args, _ = H.get_handler("mp4").reencode_out_args(False, opts)
+        assert args[args.index("-b:v") + 1] == "1357k" and ("-maxrate" in args) == peak
