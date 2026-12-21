@@ -136,6 +136,13 @@ def step2():
     show(DEMO, "34 min", 28)
     a.tree.selection_set(str(id(a.jobs[3])))
     a.choose_audio_tracks()
+    root.after(100, step2b)
+
+
+def step2b():
+    if not [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]:
+        root.after(100, step2b)          # Audio tracks opens once the files are read
+        return
     newest_dialog()
     root.after(900, step3)
 
@@ -143,6 +150,8 @@ def step2():
 def step3():
     shoot("3-audio-tracks.png")
     newest_dialog().destroy()
+    # A 768-pixel-high screen, like the shot: long notes scroll inside the window.
+    tk.Misc.winfo_screenheight = lambda self: 768
     a.show_whats_new(auto=False)
     newest_dialog()
     root.after(900, step4)
