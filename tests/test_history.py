@@ -43,6 +43,16 @@ def test_load_tolerates_garbage_file(tmp_path):
     assert len(s.all()) == 1
 
 
+def test_load_recovers_from_invalid_entries_and_encoding(tmp_path):
+    p = tmp_path / "history.json"
+    s = HistoryStore(p)
+    for payload in (b'{"entries": null}', b'{"entries": {}}', b'\xff'):
+        p.write_bytes(payload)
+        assert s.all() == []
+        s.add(HistoryEntry(src="new.ts", result="Done"))
+        assert [entry.src for entry in s.all()] == ["new.ts"]
+
+
 def test_from_dict_ignores_unknown_and_missing_keys():
     e = HistoryEntry.from_dict({"src": "a.ts", "bogus": 1})
     assert e.src == "a.ts" and e.result == "" and e.duration == 0.0

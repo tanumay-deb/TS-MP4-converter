@@ -62,9 +62,10 @@ class HistoryStore:
         try:
             with open(self.path, "r", encoding="utf-8") as fp:
                 data = json.load(fp)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return []
-        return data.get("entries", []) if isinstance(data, dict) else []
+        entries = data.get("entries") if isinstance(data, dict) else None
+        return entries if isinstance(entries, list) else []
 
     def _save(self, entries: list) -> None:
         try:
