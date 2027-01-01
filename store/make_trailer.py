@@ -119,9 +119,16 @@ root.mainloop()
 
 print("fitting into 1920 x 1080…")
 fit = "scale=-2:1080:flags=lanczos,pad=1920:1080:(ow-iw)/2:0:color=0x1c1c1c"
+# Partner Center's trailer spec: H.264 High, 2 B-frames, a closed GOP of half the frame rate
+# (recorded at 30), and AAC stereo at 48 kHz: a silent track, as the recording has no sound.
 subprocess.run([FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error", "-i", str(raw),
+                "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-map", "0:v:0", "-map", "1:a:0", "-shortest",
                 "-vf", fit, "-c:v", "libx264", "-preset", "slow", "-crf", "18",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(OUT / "trailer.mp4")],
+                "-profile:v", "high", "-pix_fmt", "yuv420p", "-bf", "2", "-g", "15",
+                "-keyint_min", "15", "-sc_threshold", "0", "-flags", "+cgop",
+                "-c:a", "aac", "-b:a", "384k", "-ar", "48000", "-ac", "2",
+                "-movflags", "+faststart", "-use_editlist", "0", str(OUT / "trailer.mp4")],
                creationflags=CREATE_NO_WINDOW, check=True)
 subprocess.run([FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error", "-sseof", "-1.5",
                 "-i", str(raw), "-vf", fit, "-frames:v", "1", str(OUT / "trailer-thumbnail.png")],
